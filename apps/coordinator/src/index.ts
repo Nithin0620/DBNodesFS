@@ -10,6 +10,7 @@ import mongoose from "mongoose";
 import {
   DEFAULT_TOP_K,
   askRequestSchema,
+  googleAuthSchema,
   heartbeatSchema,
   nodeStatusUpdateSchema,
   QUEUE_GC,
@@ -20,7 +21,8 @@ import {
   uploadMetaSchema,
 } from "@dbnodesfs/shared";
 import { createHttpLogger, createLogger } from "@dbnodesfs/shared/logger";
-import { File, Settings, StorageNode } from "./models.js";
+import { isAdminEmail, signToken, verifyGoogleIdToken, verifyToken, type TokenPayload } from "./auth.js";
+import { File, Settings, StorageNode, User } from "./models.js";
 import { chooseNodes } from "./placement.js";
 
 const log = createLogger("coordinator");
@@ -56,22 +58,118 @@ app.use(express.json({ limit: "1mb" }));
 
 const API_TOKEN = process.env.API_TOKEN ?? "";
 
-app.use((req, res, next) => {
-  if (req.path === "/health" || req.path.startsWith("/internal/")) {
-    return next();
+declare global {
+  namespace Express {
+    interface Request {
+      user?: TokenPayload;
+    }
   }
-  if (!API_TOKEN) {
+}
+
+function requireAdmin(req: express.Request, res: express.Response, next: express.NextFunction) {
+  if (req.user?.role !== "admin") {
+    return res.status(403).json({ error: { code: "FORBIDDEN", message: "admin access required" } });
+  }
+  next();
+}
+
+app.use((req, res, next) => {
+  if (req.path === "/health" || req.path === "/auth/google" || req.path.startsWith("/internal/")) {
     return next();
   }
   const auth = req.headers.authorization ?? "";
-  if (auth !== `Bearer ${API_TOKEN}`) {
-    return res.status(401).json({ error: { code: "UNAUTHORIZED", message: "invalid or missing token" } });
+  const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+  if (!token) {
+    return res.status(401).json({ error: { code: "UNAUTHORIZED", message: "missing token" } });
   }
+  if (API_TOKEN && token === API_TOKEN) {
+    req.user = {
+      userId: "service",
+      email: "service@local",
+      role: "admin",
+      workspaceId: "demo",
+      exp: Number.MAX_SAFE_INTEGER,
+    };
+    return next();
+  }
+  const payload = verifyToken(token);
+  if (!payload) {
+    return res.status(401).json({ error: { code: "UNAUTHORIZED", message: "invalid or expired token" } });
+  }
+  req.user = payload;
   next();
 });
 
 app.get("/health", (_req, res) => {
   res.json({ status: "ok", mongo: mongoose.connection.readyState === 1 });
+});
+
+app.post("/auth/google", async (req, res) => {
+  const parsed = googleAuthSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: { code: "INVALID_INPUT", message: parsed.error.message } });
+  }
+  const profile = await verifyGoogleIdToken(parsed.data.credential);
+  if (!profile) {
+    return res.status(401).json({ error: { code: "UNAUTHORIZED", message: "invalid Google credential" } });
+  }
+  const role = isAdminEmail(profile.email) ? "admin" : "user";
+  const user = await User.findOneAndUpdate(
+    { googleSub: profile.sub },
+    {
+      $set: { email: profile.email, name: profile.name, picture: profile.picture, role },
+      $setOnInsert: { workspaceId: `ws_${profile.sub.slice(0, 12)}` },
+    },
+    { upsert: true, new: true },
+  );
+  const token = signToken({
+    userId: user.id,
+    email: user.email,
+    role: user.role,
+    workspaceId: user.workspaceId,
+  });
+  res.json({
+    token,
+    user: {
+      id: user.id,
+      email: user.email,
+      name: user.name,
+      picture: user.picture,
+      role: user.role,
+      workspaceId: user.workspaceId,
+      createdAt: user.createdAt,
+    },
+  });
+});
+
+app.get("/auth/me", async (req, res) => {
+  if (req.user!.userId === "service") {
+    return res.json({
+      user: {
+        id: req.user!.userId,
+        email: req.user!.email,
+        name: "Service",
+        picture: "",
+        role: req.user!.role,
+        workspaceId: req.user!.workspaceId,
+      },
+    });
+  }
+  const user = await User.findById(req.user!.userId);
+  if (!user) {
+    return res.status(404).json({ error: { code: "NOT_FOUND", message: "user not found" } });
+  }
+  res.json({
+    user: {
+      id: user.id,
+      email: user.email,
+      name: user.name,
+      picture: user.picture,
+      role: user.role,
+      workspaceId: user.workspaceId,
+      createdAt: user.createdAt,
+    },
+  });
 });
 
 app.post("/internal/heartbeat", async (req, res) => {
@@ -92,12 +190,12 @@ app.post("/internal/heartbeat", async (req, res) => {
   res.json({ status: "ok" });
 });
 
-app.get("/nodes", async (_req, res) => {
+app.get("/nodes", requireAdmin, async (_req, res) => {
   const nodes = await StorageNode.find().sort({ nodeId: 1 });
   res.json({ nodes });
 });
 
-app.patch("/admin/nodes/:nodeId", async (req, res) => {
+app.patch("/admin/nodes/:nodeId", requireAdmin, async (req, res) => {
   const parsed = nodeStatusUpdateSchema.safeParse(req.body);
   if (!parsed.success) {
     return res.status(400).json({ error: { code: "INVALID_INPUT", message: parsed.error.message } });
@@ -143,12 +241,12 @@ function splitChunks(
   return chunks;
 }
 
-app.get("/admin/settings", async (_req, res) => {
+app.get("/admin/settings", requireAdmin, async (_req, res) => {
   const settings = await getSettings();
   res.json({ settings: settingsView(settings) });
 });
 
-app.put("/admin/settings", async (req, res) => {
+app.put("/admin/settings", requireAdmin, async (req, res) => {
   const parsed = settingsUpdateSchema.safeParse(req.body);
   if (!parsed.success) {
     return res.status(400).json({ error: { code: "INVALID_INPUT", message: parsed.error.message } });
@@ -192,11 +290,15 @@ app.post(
         error: { code: "INVALID_INPUT", message: "send the file as application/octet-stream" },
       });
     }
+    const workspaceId =
+      req.user!.role === "admin" && typeof req.query.workspaceId === "string"
+        ? req.query.workspaceId
+        : req.user!.workspaceId;
     const parsed = uploadMetaSchema.safeParse({
       filename: req.query.filename,
       mime: req.query.mime,
       size: body.length,
-      workspaceId: req.query.workspaceId,
+      workspaceId,
     });
     if (!parsed.success) {
       return res.status(400).json({ error: { code: "INVALID_INPUT", message: parsed.error.message } });
@@ -237,11 +339,9 @@ app.post(
         nodeIds: targets.map((node) => node.nodeId),
       });
     }
-    const auth = req.headers.authorization ?? "";
-    const ownerId = auth.startsWith("Bearer ") ? auth.slice(7) : "anonymous";
     const file = await File.create({
       workspaceId: parsed.data.workspaceId,
-      ownerId,
+      ownerId: req.user!.userId,
       filename: parsed.data.filename,
       mime: parsed.data.mime,
       size: parsed.data.size,
@@ -256,11 +356,45 @@ app.post(
 );
 
 app.get("/files", async (req, res) => {
-  const workspaceId = typeof req.query.workspaceId === "string" ? req.query.workspaceId : undefined;
-  const filter: Record<string, unknown> = { status: { $ne: "deleted" } };
-  if (workspaceId) filter.workspaceId = workspaceId;
-  const files = await File.find(filter).sort({ createdAt: -1 });
+  const workspaceId =
+    req.user!.role === "admin" && typeof req.query.workspaceId === "string"
+      ? req.query.workspaceId
+      : req.user!.workspaceId;
+  const files = await File.find({ status: { $ne: "deleted" }, workspaceId }).sort({ createdAt: -1 });
   res.json({ files });
+});
+
+app.get("/files/:id/locations", async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.id)) {
+    return res.status(404).json({ error: { code: "NOT_FOUND", message: "file not found" } });
+  }
+  const file = await File.findById(req.params.id);
+  if (!file || file.status === "deleted") {
+    return res.status(404).json({ error: { code: "NOT_FOUND", message: "file not found" } });
+  }
+  if (file.workspaceId !== req.user!.workspaceId && req.user!.role !== "admin") {
+    return res.status(404).json({ error: { code: "NOT_FOUND", message: "file not found" } });
+  }
+  const nodeIds = [...new Set(file.chunks.flatMap((c) => c.nodeIds))];
+  const nodeDocs = await StorageNode.find(
+    { nodeId: { $in: nodeIds } },
+    "nodeId status lastHeartbeatAt",
+  ).lean();
+  const nodes = Object.fromEntries(
+    nodeDocs.map((n) => [n.nodeId, { status: n.status, lastHeartbeatAt: n.lastHeartbeatAt }]),
+  );
+  const settings = await getSettings();
+  res.json({
+    file: {
+      id: file.id,
+      filename: file.filename,
+      size: file.size,
+      sha256: file.sha256,
+      chunks: file.chunks,
+    },
+    replicationFactor: settings.replicationFactor,
+    nodes,
+  });
 });
 
 app.get("/files/:id/download", async (req, res) => {
@@ -269,6 +403,9 @@ app.get("/files/:id/download", async (req, res) => {
   }
   const file = await File.findById(req.params.id);
   if (!file || file.status === "deleted") {
+    return res.status(404).json({ error: { code: "NOT_FOUND", message: "file not found" } });
+  }
+  if (file.workspaceId !== req.user!.workspaceId && req.user!.role !== "admin") {
     return res.status(404).json({ error: { code: "NOT_FOUND", message: "file not found" } });
   }
   const nodes = await StorageNode.find({ status: "healthy" });
@@ -304,6 +441,10 @@ app.delete("/files/:id", async (req, res) => {
   if (!mongoose.isValidObjectId(req.params.id)) {
     return res.status(404).json({ error: { code: "NOT_FOUND", message: "file not found" } });
   }
+  const existing = await File.findById(req.params.id);
+  if (!existing || (existing.workspaceId !== req.user!.workspaceId && req.user!.role !== "admin")) {
+    return res.status(404).json({ error: { code: "NOT_FOUND", message: "file not found" } });
+  }
   const file = await File.findByIdAndUpdate(
     req.params.id,
     { $set: { status: "deleted" } },
@@ -321,7 +462,8 @@ app.post("/search", async (req, res) => {
   if (!parsed.success) {
     return res.status(400).json({ error: { code: "INVALID_INPUT", message: parsed.error.message } });
   }
-  const { query, workspaceId, topK = DEFAULT_TOP_K, fileIds } = parsed.data;
+  const { query, topK = DEFAULT_TOP_K, fileIds } = parsed.data;
+  const workspaceId = req.user!.role === "admin" ? parsed.data.workspaceId : req.user!.workspaceId;
 
   const [denseRes, sparseRes] = await Promise.all([
     fetch(`${EMBEDDER_URL}/embed/dense`, {
@@ -385,7 +527,8 @@ app.post("/ask", async (req, res) => {
   if (!parsed.success) {
     return res.status(400).json({ error: { code: "INVALID_INPUT", message: parsed.error.message } });
   }
-  const { question, workspaceId, topK = DEFAULT_TOP_K, fileIds } = parsed.data;
+  const { question, topK = DEFAULT_TOP_K, fileIds } = parsed.data;
+  const workspaceId = req.user!.role === "admin" ? parsed.data.workspaceId : req.user!.workspaceId;
 
   const [denseRes, sparseRes] = await Promise.all([
     fetch(`${EMBEDDER_URL}/embed/dense`, {
@@ -455,7 +598,7 @@ app.post("/ask", async (req, res) => {
   res.json({ answer, citations });
 });
 
-app.get("/admin/nodes/spawned", (_req, res) => {
+app.get("/admin/nodes/spawned", requireAdmin, (_req, res) => {
   res.json({ spawned: [...spawnedNodes.keys()] });
 });
 
@@ -524,7 +667,7 @@ async function reconcileNodes() {
 
 async function main() {
   await mongoose.connect(process.env.MONGO_URI ?? "mongodb://localhost:27017/dbnodesfs");
-  await Promise.all([File.init(), StorageNode.init(), Settings.init()]);
+  await Promise.all([File.init(), StorageNode.init(), Settings.init(), User.init()]);
   const port = Number(process.env.COORDINATOR_PORT ?? 4000);
   app.listen(port, () => log.info({ port }, "coordinator listening"));
 

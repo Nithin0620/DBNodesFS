@@ -61,7 +61,18 @@ const textChunkSchema = new Schema({
   createdAt: { type: Date, default: Date.now },
 });
 
+const userSchema = new Schema({
+  googleSub: { type: String, required: true, unique: true },
+  email: { type: String, required: true, unique: true },
+  name: { type: String, required: true },
+  picture: { type: String, default: "" },
+  role: { type: String, enum: ["user", "admin"], default: "user" },
+  workspaceId: { type: String, required: true, index: true },
+  createdAt: { type: Date, default: Date.now },
+});
+
 export const File = mongoose.model("File", fileSchema);
 export const StorageNode = mongoose.model("StorageNode", storageNodeSchema);
 export const Settings = mongoose.model("Settings", settingsSchema);
 export const TextChunk = mongoose.model("TextChunk", textChunkSchema);
+export const User = mongoose.model("User", userSchema);

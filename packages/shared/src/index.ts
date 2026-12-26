@@ -2,6 +2,17 @@ import { z } from "zod";
 
 export type NodeStatus = "healthy" | "down" | "draining";
 export type FileStatus = "uploading" | "committed" | "deleted";
+export type UserRole = "user" | "admin";
+
+export interface UserRecord {
+  id: string;
+  email: string;
+  name: string;
+  picture: string;
+  role: UserRole;
+  workspaceId: string;
+  createdAt: string;
+}
 export type IndexStatus =
   | "pending"
   | "extracting"
@@ -113,6 +124,10 @@ export const searchRequestSchema = z.object({
 
 export const askRequestSchema = searchRequestSchema.extend({
   question: z.string().min(1).max(4000),
+});
+
+export const googleAuthSchema = z.object({
+  credential: z.string().min(1),
 });
 
 export const sha256Schema = z.string().regex(/^[a-f0-9]{64}$/);
