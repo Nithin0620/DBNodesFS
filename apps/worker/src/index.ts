@@ -50,18 +50,25 @@ const TextChunk = mongoose.model("TextChunk", textChunkSchema);
 
 async function ensureCollection() {
   const { collections } = await qdrant.getCollections();
-  if (collections.some((c) => c.name === COLLECTION)) {
-    return;
+  if (!collections.some((c) => c.name === COLLECTION)) {
+    await qdrant.createCollection(COLLECTION, {
+      vectors: {
+        dense: { size: DENSE_DIM, distance: "Cosine" },
+      },
+      sparse_vectors: {
+        sparse: { modifier: "idf" },
+      },
+    });
+    log.info({ collection: COLLECTION }, "qdrant collection created");
   }
-  await qdrant.createCollection(COLLECTION, {
-    vectors: {
-      dense: { size: DENSE_DIM, distance: "Cosine" },
-    },
-    sparse_vectors: {
-      sparse: { modifier: "idf" },
-    },
+  await qdrant.createPayloadIndex(COLLECTION, {
+    field_name: "workspaceId",
+    field_schema: "keyword",
   });
-  log.info({ collection: COLLECTION }, "qdrant collection created");
+  await qdrant.createPayloadIndex(COLLECTION, {
+    field_name: "fileId",
+    field_schema: "keyword",
+  });
 }
 
 await ensureCollection();

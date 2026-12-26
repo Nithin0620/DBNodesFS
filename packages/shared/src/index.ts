@@ -113,6 +113,7 @@ export const uploadMetaSchema = z.object({
   mime: z.string().min(1).max(255),
   size: z.number().int().nonnegative(),
   workspaceId: z.string().min(1),
+  replicationFactor: z.number().int().min(1).max(20).optional(),
 });
 
 export const searchRequestSchema = z.object({

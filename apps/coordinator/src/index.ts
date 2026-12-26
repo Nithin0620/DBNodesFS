@@ -294,29 +294,32 @@ app.post(
       req.user!.role === "admin" && typeof req.query.workspaceId === "string"
         ? req.query.workspaceId
         : req.user!.workspaceId;
+    const rawRf = typeof req.query.replicationFactor === "string" ? Number(req.query.replicationFactor) : undefined;
     const parsed = uploadMetaSchema.safeParse({
       filename: req.query.filename,
       mime: req.query.mime,
       size: body.length,
       workspaceId,
+      ...(rawRf !== undefined ? { replicationFactor: rawRf } : {}),
     });
     if (!parsed.success) {
       return res.status(400).json({ error: { code: "INVALID_INPUT", message: parsed.error.message } });
     }
     const settings = await getSettings();
+    const factor = parsed.data.replicationFactor ?? settings.replicationFactor;
     const nodes = await StorageNode.find({ status: "healthy" }).sort({ nodeId: 1 });
-    if (nodes.length < settings.replicationFactor) {
+    if (nodes.length < factor) {
       return res.status(503).json({
         error: {
           code: "NOT_ENOUGH_NODES",
-          message: `need ${settings.replicationFactor} healthy nodes, have ${nodes.length}`,
+          message: `need ${factor} healthy nodes, have ${nodes.length}`,
         },
       });
     }
     const chunks = splitChunks(body, settings.chunkSizeBytes);
     const storedChunks: { index: number; sha256: string; size: number; nodeIds: string[] }[] = [];
     for (const chunk of chunks) {
-      const targets = chooseNodes(nodes, settings.replicationFactor, chunk.index);
+      const targets = chooseNodes(nodes, factor, chunk.index);
       for (const node of targets) {
         const response = await fetch(`${node.advertiseUrl}/internal/chunks/${chunk.sha256}`, {
           method: "PUT",
@@ -392,7 +395,7 @@ app.get("/files/:id/locations", async (req, res) => {
       sha256: file.sha256,
       chunks: file.chunks,
     },
-    replicationFactor: settings.replicationFactor,
+    replicationFactor: file.chunks[0]?.nodeIds.length ?? settings.replicationFactor,
     nodes,
   });
 });

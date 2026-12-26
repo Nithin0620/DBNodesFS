@@ -3,37 +3,47 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>DBNodesFS — Hallmark Editorial</title>
+    <title>DBNodesFS — Distributed File Store & AI Retrieval</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <script src="https://accounts.google.com/gsi/client" async defer></script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400;1,6..72,400&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet" />
+    <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,500;12..96,600;12..96,700&family=Geist+Mono:wght@400;500&family=Inter+Tight:wght@400;500;600;700&display=swap" rel="stylesheet" />
     <style>
       :root {
-        --c-primary:    #0f0f0e;
-        --c-secondary:  #8e8e88;
-        --c-tertiary:   #fc4c02;
-        --c-neutral:    #fafaf9;
-        --c-surface:    #ffffff;
-        --c-on-surface: #0f0f0e;
-        --c-error:      #c0392b;
-        --c-border:     #e5e2dc;
+        --color-ux-black:       #0f0f0f;
+        --color-hiring-lime:    #dcfa37;
+        --color-signal-magenta: #e30551;
+        --color-paper-white:    #ffffff;
+        --color-mist-blue:      #f0f6fb;
+        --color-soft-canvas:    #fafafa;
+        --color-charcoal-copy:  #282a2b;
+        --color-slate-muted:    #475461;
+        --color-cool-grey:      #778390;
+        --color-drafting-line:  #e6eaeb;
+        --color-steel-border:   #d7dee1;
 
-        --f-serif: 'Newsreader', Georgia, serif;
-        --f-sans:  'Geist', system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-        --f-mono:  'Geist Mono', 'Courier New', monospace;
+        --c-primary:    var(--color-ux-black);
+        --c-secondary:  var(--color-slate-muted);
+        --c-tertiary:   var(--color-signal-magenta);
+        --c-lime:       var(--color-hiring-lime);
+        --c-neutral:    var(--color-soft-canvas);
+        --c-surface:    var(--color-paper-white);
+        --c-mist:       var(--color-mist-blue);
+        --c-on-surface: var(--color-ux-black);
+        --c-error:      var(--color-signal-magenta);
+        --c-border:     var(--color-steel-border);
 
-        --r-none: 0px;
+        --f-display: 'Bricolage Grotesque', 'Space Grotesk', system-ui, sans-serif;
+        --f-serif:   var(--f-display);
+        --f-sans:    'Inter Tight', 'Inter', system-ui, -apple-system, sans-serif;
+        --f-mono:    'Geist Mono', 'Courier New', monospace;
+
         --r-sm:   4px;
-        --r-md:   8px;
-        --r-lg:   17px;
-        --r-xl:   24px;
-        --r-full: 9999px;
-
-        --s-xs: 8px;
-        --s-sm: 16px;
-        --s-md: 36px;
-        --s-lg: 64px;
-        --s-xl: 128px;
+        --r-md:   6px;
+        --r-lg:   8px;
+        --r-xl:   12px;
+        --r-full: 999px;
       }
 
       *, *::before, *::after {
@@ -42,19 +52,114 @@
         padding: 0;
       }
 
+      html {
+        scroll-behavior: smooth;
+      }
+
       body {
-        background: var(--c-neutral);
-        color: var(--c-on-surface);
+        background: var(--color-paper-white);
+        color: var(--color-ux-black);
         font-family: var(--f-sans);
-        font-size: 16px;
-        line-height: 24px;
+        font-size: 15px;
+        line-height: 22px;
         -webkit-font-smoothing: antialiased;
         -moz-osx-font-smoothing: grayscale;
       }
 
       ::selection {
-        background: rgba(252, 76, 2, 0.15);
-        color: var(--c-primary);
+        background: var(--color-hiring-lime);
+        color: var(--color-ux-black);
+      }
+
+      .bg-drafting-grid {
+        background-color: var(--color-paper-white);
+        background-image:
+          linear-gradient(to right, var(--color-drafting-line) 1px, transparent 1px),
+          linear-gradient(to bottom, var(--color-drafting-line) 1px, transparent 1px);
+        background-size: 32px 32px;
+      }
+
+      @keyframes drawUnderline {
+        from { stroke-dashoffset: 320; }
+        to   { stroke-dashoffset: 0; }
+      }
+
+      @keyframes pulseDot {
+        0%, 100% { transform: scale(1); opacity: 1; }
+        50%      { transform: scale(1.45); opacity: 0.55; }
+      }
+
+      @keyframes fadeUp {
+        from { opacity: 0; transform: translateY(14px); }
+        to   { opacity: 1; transform: translateY(0); }
+      }
+
+      @keyframes floatSlow {
+        0%, 100% { transform: translateY(0px); }
+        50%      { transform: translateY(-5px); }
+      }
+
+      @keyframes shimmerLine {
+        0%   { background-position: -200% 0; }
+        100% { background-position: 200% 0; }
+      }
+
+      .anim-fade-up {
+        animation: fadeUp 0.55s cubic-bezier(0.22, 1, 0.36, 1) both;
+      }
+
+      .anim-float {
+        animation: floatSlow 4.5s ease-in-out infinite;
+      }
+
+      .anim-pulse-dot {
+        animation: pulseDot 2s ease-in-out infinite;
+      }
+
+      .lime-underline-path {
+        stroke-dasharray: 320;
+        stroke-dashoffset: 320;
+        animation: drawUnderline 0.9s 0.25s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+      }
+
+      .ux-btn-primary {
+        background: var(--color-ux-black);
+        color: var(--color-paper-white);
+        border: 1px solid var(--color-ux-black);
+        border-radius: var(--r-md);
+        font-family: var(--f-sans);
+        font-weight: 500;
+        cursor: pointer;
+        transition: transform 0.14s ease, box-shadow 0.14s ease, background 0.14s ease;
+      }
+      .ux-btn-primary:hover {
+        transform: translateY(-1px);
+        box-shadow: 0 4px 12px rgba(15, 15, 15, 0.16);
+      }
+
+      .ux-btn-secondary {
+        background: var(--color-paper-white);
+        color: var(--color-ux-black);
+        border: 1px solid var(--color-steel-border);
+        border-radius: var(--r-md);
+        font-family: var(--f-sans);
+        font-weight: 500;
+        cursor: pointer;
+        transition: border-color 0.14s ease, background 0.14s ease, transform 0.14s ease;
+      }
+      .ux-btn-secondary:hover {
+        border-color: var(--color-ux-black);
+        background: var(--color-soft-canvas);
+        transform: translateY(-1px);
+      }
+
+      .ux-card-hover {
+        transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+      }
+      .ux-card-hover:hover {
+        transform: translateY(-2px);
+        border-color: var(--color-ux-black);
+        box-shadow: 0 10px 28px rgba(15, 15, 15, 0.07);
       }
     </style>
   </head>
