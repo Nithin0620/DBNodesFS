@@ -2,6 +2,8 @@
 
 This document details the complete deployment architecture and automated CI/CD pipeline using **GitHub Actions** and **Cloudflare Pages**.
 
+agy --conversation=91457a2c-7d86-476f-af25-af7bdea6055d
+
 ---
 
 ## 1. Architecture Overview

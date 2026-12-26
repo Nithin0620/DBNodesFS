@@ -387,6 +387,9 @@ app.patch("/admin/nodes/:nodeId", requireAdmin, async (req, res) => {
   if (!node) {
     return res.status(404).json({ error: { code: "NODE_NOT_FOUND", message: "node not found" } });
   }
+  if (parsed.data.status === "draining") {
+    await repairQueue.add("repair-node", { nodeId: node.nodeId });
+  }
   res.json({ node });
 });
 
