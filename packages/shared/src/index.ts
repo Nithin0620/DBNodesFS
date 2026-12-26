@@ -3,6 +3,50 @@ import { z } from "zod";
 export type NodeStatus = "healthy" | "down" | "draining";
 export type FileStatus = "uploading" | "committed" | "deleted";
 export type UserRole = "user" | "admin";
+export type BillingMode = "plan" | "payg";
+export type PlanId = "free" | "pro" | "scale";
+
+export interface PlanDefinition {
+  id: PlanId;
+  name: string;
+  priceMonthlyUsd: number;
+  maxReplicationFactor: number;
+  storageQuotaBytes: number;
+  aiQueriesLimit: number;
+}
+
+export const PLANS: Record<PlanId, PlanDefinition> = {
+  free: {
+    id: "free",
+    name: "Starter",
+    priceMonthlyUsd: 0,
+    maxReplicationFactor: 1,
+    storageQuotaBytes: 100 * 1024 * 1024,
+    aiQueriesLimit: 50,
+  },
+  pro: {
+    id: "pro",
+    name: "Pro",
+    priceMonthlyUsd: 12,
+    maxReplicationFactor: 3,
+    storageQuotaBytes: 5 * 1024 * 1024 * 1024,
+    aiQueriesLimit: 1000,
+  },
+  scale: {
+    id: "scale",
+    name: "Cluster Scale",
+    priceMonthlyUsd: 39,
+    maxReplicationFactor: 5,
+    storageQuotaBytes: 50 * 1024 * 1024 * 1024,
+    aiQueriesLimit: 100000,
+  },
+};
+
+export const PAYG_RATES = {
+  perReplicatedGbUsd: 0.05,
+  perDownloadGbUsd: 0.02,
+  perAiQueryUsd: 0.002,
+} as const;
 
 export interface UserRecord {
   id: string;
@@ -129,6 +173,17 @@ export const askRequestSchema = searchRequestSchema.extend({
 
 export const googleAuthSchema = z.object({
   credential: z.string().min(1),
+});
+
+export const billingSelectSchema = z.object({
+  billingMode: z.enum(["plan", "payg"]),
+  planId: z.enum(["free", "pro", "scale"]).optional(),
+});
+
+export const adminSubscriptionUpdateSchema = z.object({
+  billingMode: z.enum(["plan", "payg"]).optional(),
+  planId: z.enum(["free", "pro", "scale"]).optional(),
+  status: z.enum(["active", "past_due"]).optional(),
 });
 
 export const sha256Schema = z.string().regex(/^[a-f0-9]{64}$/);

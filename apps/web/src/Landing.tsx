@@ -66,6 +66,9 @@ export default function Landing({
   const [factor, setFactor] = useState(3);
   const [downNodes, setDownNodes] = useState<string[]>([]);
   const [activeQueryIdx, setActiveQueryIdx] = useState(0);
+  const [calcGb, setCalcGb] = useState(10);
+  const [calcRf, setCalcRf] = useState(3);
+  const [calcQueries, setCalcQueries] = useState(500);
 
   useEffect(() => {
     if (user || !CLIENT_ID) return;
@@ -170,7 +173,7 @@ export default function Landing({
           <nav style={{ display: "flex", alignItems: "center", gap: 24, fontSize: 14, color: "var(--color-slate-muted)" }}>
             <a href="#simulator" style={{ color: "inherit", textDecoration: "none" }}>Live Simulator</a>
             <a href="#how-it-works" style={{ color: "inherit", textDecoration: "none" }}>How it works</a>
-            <a href="#architecture" style={{ color: "inherit", textDecoration: "none" }}>Architecture</a>
+            <a href="#pricing" style={{ color: "inherit", textDecoration: "none" }}>Pricing</a>
           </nav>
 
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
@@ -694,6 +697,127 @@ export default function Landing({
                 </p>
               </div>
             ))}
+          </div>
+        </div>
+      </section>
+
+      {/* Pricing & Dynamic PAYG Calculator */}
+      <section id="pricing" style={{ background: "var(--color-paper-white)", borderTop: "1px solid var(--color-drafting-line)", padding: "64px 24px" }}>
+        <div style={{ maxWidth: 1024, margin: "0 auto" }}>
+          <h2 style={{
+            fontFamily: "var(--f-display)",
+            fontSize: 32,
+            fontWeight: 600,
+            letterSpacing: "-0.02em",
+            marginBottom: 8,
+          }}>
+            Cluster plans or dynamic Pay-As-You-Go.
+          </h2>
+          <p style={{ color: "var(--color-slate-muted)", marginBottom: 32, fontSize: 15 }}>
+            Pick a fixed replication tier or pay only for replicated GB and AI queries used.
+          </p>
+
+          <div style={{
+            display: "grid",
+            gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
+            gap: 16,
+            marginBottom: 24,
+          }}>
+            {[
+              { name: "Starter", price: "$0", specs: ["Up to 1x replication", "100 MB storage", "50 AI queries/mo"] },
+              { name: "Pro", price: "$12", specs: ["Up to 3x replication", "5 GB storage", "1,000 AI queries/mo"], highlight: true },
+              { name: "Cluster Scale", price: "$39", specs: ["Up to 5x replication", "50 GB storage", "100k AI queries/mo"] },
+            ].map((tier) => (
+              <div
+                key={tier.name}
+                className="ux-card-hover"
+                style={{
+                  background: tier.highlight ? "var(--color-mist-blue)" : "var(--color-soft-canvas)",
+                  border: tier.highlight ? "2px solid var(--color-ux-black)" : "1px solid var(--color-steel-border)",
+                  borderRadius: "var(--r-lg)",
+                  padding: 22,
+                }}
+              >
+                <div style={{ fontFamily: "var(--f-display)", fontSize: 18, fontWeight: 600, marginBottom: 6 }}>
+                  {tier.name}
+                </div>
+                <div style={{ fontSize: 30, fontWeight: 700, fontFamily: "var(--f-mono)", marginBottom: 12 }}>
+                  {tier.price}<span style={{ fontSize: 13, fontWeight: 400, color: "var(--color-slate-muted)" }}>/mo</span>
+                </div>
+                <ul style={{ listStyle: "none", fontSize: 13, color: "var(--color-slate-muted)", display: "flex", flexDirection: "column", gap: 6 }}>
+                  {tier.specs.map((s) => <li key={s}>• {s}</li>)}
+                </ul>
+              </div>
+            ))}
+          </div>
+
+          <div style={{
+            background: "var(--color-soft-canvas)",
+            border: "1px solid var(--color-steel-border)",
+            borderRadius: "var(--r-lg)",
+            padding: 24,
+            display: "grid",
+            gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))",
+            gap: 24,
+            alignItems: "center",
+          }}>
+            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              <div style={{ fontFamily: "var(--f-display)", fontSize: 18, fontWeight: 600 }}>
+                Dynamic Pay-As-You-Go Estimator
+              </div>
+              <label style={{ fontSize: 13, color: "var(--color-slate-muted)" }}>
+                Logical Storage: <strong>{calcGb} GB</strong>
+                <input
+                  type="range"
+                  min={1}
+                  max={100}
+                  value={calcGb}
+                  onChange={(e) => setCalcGb(Number(e.target.value))}
+                  style={{ width: "100%", marginTop: 4 }}
+                />
+              </label>
+              <label style={{ fontSize: 13, color: "var(--color-slate-muted)" }}>
+                Replication Factor: <strong>{calcRf}x</strong> ({calcGb * calcRf} GB physical)
+                <input
+                  type="range"
+                  min={1}
+                  max={5}
+                  value={calcRf}
+                  onChange={(e) => setCalcRf(Number(e.target.value))}
+                  style={{ width: "100%", marginTop: 4 }}
+                />
+              </label>
+              <label style={{ fontSize: 13, color: "var(--color-slate-muted)" }}>
+                AI Queries / month: <strong>{calcQueries}</strong>
+                <input
+                  type="range"
+                  min={0}
+                  max={5000}
+                  step={100}
+                  value={calcQueries}
+                  onChange={(e) => setCalcQueries(Number(e.target.value))}
+                  style={{ width: "100%", marginTop: 4 }}
+                />
+              </label>
+            </div>
+
+            <div style={{
+              background: "var(--color-paper-white)",
+              border: "1px solid var(--color-ux-black)",
+              borderRadius: "var(--r-lg)",
+              padding: 22,
+              textAlign: "center",
+            }}>
+              <div style={{ fontSize: 12, color: "var(--color-slate-muted)", marginBottom: 6 }}>
+                ESTIMATED DYNAMIC MONTHLY BILL
+              </div>
+              <div style={{ fontSize: 38, fontWeight: 700, fontFamily: "var(--f-mono)", marginBottom: 8 }}>
+                ${(calcGb * calcRf * 0.05 + calcQueries * 0.002).toFixed(2)}
+              </div>
+              <div style={{ fontSize: 12, color: "var(--color-slate-muted)" }}>
+                $0.05 / replicated GB · $0.002 / AI query
+              </div>
+            </div>
           </div>
         </div>
       </section>

@@ -58,6 +58,74 @@ export interface Citation {
   chunkIndex: number;
 }
 
+export interface PlanInfo {
+  id: "free" | "pro" | "scale";
+  name: string;
+  priceMonthlyUsd: number;
+  maxReplicationFactor: number;
+  storageQuotaBytes: number;
+  aiQueriesLimit: number;
+}
+
+export interface BillingSummary {
+  subscription: {
+    billingMode: "plan" | "payg";
+    planId: "free" | "pro" | "scale";
+    status: "active" | "past_due";
+    updatedAt: string;
+  };
+  plan: PlanInfo;
+  usage: {
+    month: string;
+    logicalBytes: number;
+    replicatedBytes: number;
+    downloadBytes: number;
+    aiQueries: number;
+  };
+  estimatedBillUsd: number;
+  plans: Record<"free" | "pro" | "scale", PlanInfo>;
+  paygRates: {
+    perReplicatedGbUsd: number;
+    perDownloadGbUsd: number;
+    perAiQueryUsd: number;
+  };
+}
+
+export interface PaymentEventRecord {
+  _id: string;
+  email: string;
+  billingMode: "plan" | "payg";
+  planId: string;
+  amountUsd: number;
+  status: string;
+  createdAt: string;
+}
+
+export interface AdminBillingOverview {
+  month: string;
+  mrrUsd: number;
+  paygAccruedUsd: number;
+  planCounts: { free: number; pro: number; scale: number; payg: number };
+  totalReplicatedBytes: number;
+  totalLogicalBytes: number;
+  recentEvents: PaymentEventRecord[];
+}
+
+export interface AdminUserRow {
+  id: string;
+  email: string;
+  name: string;
+  role: "user" | "admin";
+  workspaceId: string;
+  billingMode: "plan" | "payg";
+  planId: "free" | "pro" | "scale";
+  status: "active" | "past_due";
+  logicalBytes: number;
+  replicatedBytes: number;
+  aiQueries: number;
+  estimatedBillUsd: number;
+}
+
 export const API_BASE = import.meta.env.VITE_API_URL
   ? import.meta.env.VITE_API_URL.replace(/\/+$/, "")
   : "/api";
@@ -135,6 +203,32 @@ export async function getFileLocations(fileId: string): Promise<FileLocationResp
 
 export async function deleteFile(fileId: string): Promise<void> {
   await api(`/files/${encodeURIComponent(fileId)}`, "DELETE");
+}
+
+export async function getBillingSummary(): Promise<BillingSummary> {
+  return api<BillingSummary>("/billing/summary");
+}
+
+export async function checkoutBilling(
+  billingMode: "plan" | "payg",
+  planId?: "free" | "pro" | "scale",
+): Promise<void> {
+  await api("/billing/checkout", "POST", { billingMode, ...(planId ? { planId } : {}) });
+}
+
+export async function getAdminBillingOverview(): Promise<AdminBillingOverview> {
+  return api<AdminBillingOverview>("/admin/billing/overview");
+}
+
+export async function getAdminUsers(): Promise<{ users: AdminUserRow[] }> {
+  return api<{ users: AdminUserRow[] }>("/admin/users");
+}
+
+export async function updateAdminUserSubscription(
+  userId: string,
+  body: { billingMode?: "plan" | "payg"; planId?: "free" | "pro" | "scale"; status?: "active" | "past_due" },
+): Promise<void> {
+  await api(`/admin/users/${encodeURIComponent(userId)}/subscription`, "PATCH", body);
 }
 
 export async function rawUpload(

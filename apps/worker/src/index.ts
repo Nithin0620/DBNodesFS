@@ -141,30 +141,30 @@ new Worker<IndexJobData>(
 
     await files.updateOne({ _id: oid }, { $set: { indexStatus: "extracting" } });
 
-    const healthyNodes = await nodes.find({ status: "healthy" }).toArray();
-    const healthy = new Map(healthyNodes.map((n) => [n.nodeId, n.advertiseUrl]));
-
-    const parts: Buffer[] = [];
-    for (const chunk of file.chunks) {
-      const nodeId = chunk.nodeIds.find((id) => healthy.has(id));
-      const url = nodeId ? healthy.get(nodeId) : undefined;
-      if (!url) {
-        await files.updateOne({ _id: oid }, { $set: { indexStatus: "failed" } });
-        log.error({ fileId, chunk: chunk.sha256 }, "index failed: no healthy replica");
-        return { status: "failed" };
-      }
-      const res = await fetch(`${url}/internal/chunks/${chunk.sha256}`);
-      if (!res.ok) {
-        await files.updateOne({ _id: oid }, { $set: { indexStatus: "failed" } });
-        log.error({ fileId, chunk: chunk.sha256 }, "index failed: fetch error");
-        return { status: "failed" };
-      }
-      parts.push(Buffer.from(await res.arrayBuffer()));
-    }
-
-    const rawBuffer = Buffer.concat(parts);
-    let fullText = "";
     try {
+      const healthyNodes = await nodes.find({ status: "healthy" }).toArray();
+      const healthy = new Map(healthyNodes.map((n) => [n.nodeId, n.advertiseUrl]));
+
+      const parts: Buffer[] = [];
+      for (const chunk of file.chunks) {
+        const nodeId = chunk.nodeIds.find((id) => healthy.has(id));
+        const url = nodeId ? healthy.get(nodeId) : undefined;
+        if (!url) {
+          await files.updateOne({ _id: oid }, { $set: { indexStatus: "failed" } });
+          log.error({ fileId, chunk: chunk.sha256 }, "index failed: no healthy replica");
+          return { status: "failed" };
+        }
+        const res = await fetch(`${url}/internal/chunks/${chunk.sha256}`);
+        if (!res.ok) {
+          await files.updateOne({ _id: oid }, { $set: { indexStatus: "failed" } });
+          log.error({ fileId, chunk: chunk.sha256 }, "index failed: fetch error");
+          return { status: "failed" };
+        }
+        parts.push(Buffer.from(await res.arrayBuffer()));
+      }
+
+      const rawBuffer = Buffer.concat(parts);
+      let fullText = "";
       if (file.mime === "application/pdf") {
         const parsed = await pdfParse(rawBuffer);
         fullText = parsed.text ?? "";
@@ -176,70 +176,75 @@ new Worker<IndexJobData>(
       } else {
         fullText = rawBuffer.toString("utf8");
       }
+
+      const textChunks = splitText(fullText.trim());
+      if (textChunks.length === 0) {
+        await files.updateOne({ _id: oid }, { $set: { indexStatus: "skipped" } });
+        log.info({ fileId }, "index skip: empty extracted text");
+        return { status: "skipped" };
+      }
+
+      await files.updateOne({ _id: oid }, { $set: { indexStatus: "indexing" } });
+
+      const denseRes = await fetch(`${EMBEDDER_URL}/embed/dense`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ texts: textChunks }),
+      });
+      const sparseRes = await fetch(`${EMBEDDER_URL}/embed/sparse`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ texts: textChunks }),
+      });
+
+      if (!denseRes.ok || !sparseRes.ok) {
+        await files.updateOne({ _id: oid }, { $set: { indexStatus: "failed" } });
+        log.error({ fileId }, "index failed: embedder error");
+        return { status: "failed" };
+      }
+
+      const { vectors: denseVectors } = (await denseRes.json()) as { vectors: number[][] };
+      const { vectors: sparseVectors } = (await sparseRes.json()) as {
+        vectors: { indices: number[]; values: number[] }[];
+      };
+
+      await TextChunk.deleteMany({ fileId: oid });
+
+      const docs = textChunks.map((text, i) => ({
+        fileId: oid,
+        workspaceId,
+        chunkIndex: i,
+        text,
+        denseVector: denseVectors[i]!,
+        sparseIndices: sparseVectors[i]!.indices,
+        sparseValues: sparseVectors[i]!.values,
+      }));
+      await TextChunk.insertMany(docs);
+
+      await qdrant.upsert(COLLECTION, {
+        points: docs.map((doc) => ({
+          id: chunkId(fileId, doc.chunkIndex),
+          vector: {
+            dense: doc.denseVector,
+            sparse: { indices: doc.sparseIndices, values: doc.sparseValues },
+          },
+          payload: {
+            fileId,
+            workspaceId: doc.workspaceId,
+            chunkIndex: doc.chunkIndex,
+            text: doc.text,
+          },
+        })),
+      });
+
+      await files.updateOne({ _id: oid }, { $set: { indexStatus: "indexed" } });
+      log.info({ fileId, chunks: docs.length }, "index complete");
+      return { status: "indexed", chunks: docs.length };
     } catch (err) {
       await files.updateOne({ _id: oid }, { $set: { indexStatus: "failed" } });
-      log.error({ fileId, err }, "index failed: text extraction error");
+      log.error({ fileId, err }, "index failed");
       return { status: "failed" };
     }
-
-    const textChunks = splitText(fullText.trim());
-
-    await files.updateOne({ _id: oid }, { $set: { indexStatus: "indexing" } });
-
-    const denseRes = await fetch(`${EMBEDDER_URL}/embed/dense`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ texts: textChunks }),
-    });
-    const sparseRes = await fetch(`${EMBEDDER_URL}/embed/sparse`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ texts: textChunks }),
-    });
-
-    if (!denseRes.ok || !sparseRes.ok) {
-      await files.updateOne({ _id: oid }, { $set: { indexStatus: "failed" } });
-      log.error({ fileId }, "index failed: embedder error");
-      return { status: "failed" };
-    }
-
-    const { vectors: denseVectors } = (await denseRes.json()) as { vectors: number[][] };
-    const { vectors: sparseVectors } = (await sparseRes.json()) as {
-      vectors: { indices: number[]; values: number[] }[];
-    };
-
-    await TextChunk.deleteMany({ fileId: oid });
-
-    const docs = textChunks.map((text, i) => ({
-      fileId: oid,
-      workspaceId,
-      chunkIndex: i,
-      text,
-      denseVector: denseVectors[i]!,
-      sparseIndices: sparseVectors[i]!.indices,
-      sparseValues: sparseVectors[i]!.values,
-    }));
-    await TextChunk.insertMany(docs);
-
-    await qdrant.upsert(COLLECTION, {
-      points: docs.map((doc) => ({
-        id: chunkId(fileId, doc.chunkIndex),
-        vector: {
-          dense: doc.denseVector,
-          sparse: { indices: doc.sparseIndices, values: doc.sparseValues },
-        },
-        payload: {
-          fileId,
-          workspaceId: doc.workspaceId,
-          chunkIndex: doc.chunkIndex,
-          text: doc.text,
-        },
-      })),
-    });
-
-    await files.updateOne({ _id: oid }, { $set: { indexStatus: "indexed" } });
-    log.info({ fileId, chunks: docs.length }, "index complete");
-    return { status: "indexed", chunks: docs.length };
   },
   { connection },
 );

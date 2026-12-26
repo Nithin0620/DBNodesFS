@@ -1,5 +1,12 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { api } from "./api";
+import {
+  api,
+  getAdminBillingOverview,
+  getAdminUsers,
+  updateAdminUserSubscription,
+  type AdminBillingOverview,
+  type AdminUserRow,
+} from "./api";
 
 interface StorageNode {
   nodeId: string;
@@ -59,11 +66,14 @@ function StatusBadge({ status }: { status: StorageNode["status"] }) {
 }
 
 export default function Admin() {
+  const [subTab, setSubTab] = useState<"nodes" | "billing">("nodes");
   const [nodes, setNodes] = useState<StorageNode[]>([]);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [replicationFactor, setReplicationFactor] = useState("3");
   const [chunkSizeBytes, setChunkSizeBytes] = useState("4194304");
   const [desiredNodeCount, setDesiredNodeCount] = useState("3");
+  const [billingOverview, setBillingOverview] = useState<AdminBillingOverview | null>(null);
+  const [users, setUsers] = useState<AdminUserRow[]>([]);
   const [message, setMessage] = useState<{ text: string; isError: boolean } | null>(null);
 
   async function loadNodes() {
@@ -87,12 +97,36 @@ export default function Admin() {
     }
   }
 
+  async function loadBilling() {
+    try {
+      const [ov, us] = await Promise.all([getAdminBillingOverview(), getAdminUsers()]);
+      setBillingOverview(ov);
+      setUsers(us.users);
+    } catch (err) {
+      setMessage({ text: err instanceof Error ? err.message : "Failed to load billing overview", isError: true });
+    }
+  }
+
   useEffect(() => {
     void loadNodes();
     void loadSettings();
+    void loadBilling();
     const timer = setInterval(() => void loadNodes(), 5000);
     return () => clearInterval(timer);
   }, []);
+
+  async function changeUserPlan(
+    userId: string,
+    patch: { billingMode?: "plan" | "payg"; planId?: "free" | "pro" | "scale"; status?: "active" | "past_due" },
+  ) {
+    try {
+      await updateAdminUserSubscription(userId, patch);
+      setMessage({ text: "Updated user subscription", isError: false });
+      await loadBilling();
+    } catch (err) {
+      setMessage({ text: err instanceof Error ? err.message : "Failed to update subscription", isError: true });
+    }
+  }
 
   async function setNodeStatus(nodeId: string, nextStatus: "healthy" | "draining") {
     try {
@@ -134,21 +168,30 @@ export default function Admin() {
             Monitor storage node heartbeats, drain or activate nodes, and configure cluster replication.
           </p>
         </div>
-        <button
-          onClick={() => void loadNodes()}
-          style={{
-            height: 36,
-            padding: "0 14px",
-            borderRadius: "var(--r-full)",
-            border: "1px solid var(--c-border)",
-            background: "var(--c-surface)",
-            fontSize: 13,
-            fontWeight: 500,
-            cursor: "pointer",
-          }}
-        >
-          Refresh Nodes
-        </button>
+        <div style={{ display: "flex", gap: 8 }}>
+          {(["nodes", "billing"] as const).map((t) => (
+            <button
+              key={t}
+              onClick={() => {
+                setSubTab(t);
+                if (t === "billing") void loadBilling();
+              }}
+              style={{
+                height: 36,
+                padding: "0 14px",
+                borderRadius: "var(--r-md)",
+                border: "1px solid var(--c-border)",
+                background: subTab === t ? "var(--c-primary)" : "var(--c-surface)",
+                color: subTab === t ? "var(--c-surface)" : "var(--c-primary)",
+                fontSize: 13,
+                fontWeight: 500,
+                cursor: "pointer",
+              }}
+            >
+              {t === "nodes" ? "Nodes & Settings" : "Users & Billing"}
+            </button>
+          ))}
+        </div>
       </div>
 
       {message && (
@@ -164,6 +207,135 @@ export default function Admin() {
         </div>
       )}
 
+      {subTab === "billing" ? (
+        <div style={{ display: "flex", flexDirection: "column", gap: 24 }}>
+          {billingOverview && (
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 16 }}>
+              <SummaryCard label="Monthly Recurring (MRR)" value={`$${billingOverview.mrrUsd.toFixed(2)}`} />
+              <SummaryCard label="PAYG Accrued" value={`$${billingOverview.paygAccruedUsd.toFixed(2)}`} />
+              <SummaryCard
+                label="Paid / PAYG Users"
+                value={`${billingOverview.planCounts.pro + billingOverview.planCounts.scale + billingOverview.planCounts.payg} / ${users.length}`}
+              />
+              <SummaryCard label="Replicated Storage" value={formatBytes(billingOverview.totalReplicatedBytes)} />
+            </div>
+          )}
+
+          <div style={{
+            background: "var(--c-surface)",
+            border: "1px solid var(--c-border)",
+            borderRadius: "var(--r-lg)",
+            overflow: "hidden",
+          }}>
+            <div style={{ padding: "14px 18px", borderBottom: "1px solid var(--c-border)", fontWeight: 600, fontSize: 15 }}>
+              Users &amp; Subscriptions
+            </div>
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+              <thead>
+                <tr style={{ borderBottom: "1px solid var(--c-border)", textAlign: "left", color: "var(--c-secondary)", fontSize: 12 }}>
+                  <th style={{ padding: "10px 16px" }}>User</th>
+                  <th style={{ padding: "10px 16px" }}>Plan / Mode</th>
+                  <th style={{ padding: "10px 16px" }}>Replicated</th>
+                  <th style={{ padding: "10px 16px" }}>AI Queries</th>
+                  <th style={{ padding: "10px 16px" }}>Est. Bill</th>
+                  <th style={{ padding: "10px 16px", textAlign: "right" }}>Controls</th>
+                </tr>
+              </thead>
+              <tbody>
+                {users.map((u) => (
+                  <tr key={u.id} style={{ borderBottom: "1px solid var(--c-border)" }}>
+                    <td style={{ padding: "10px 16px" }}>
+                      <div style={{ fontWeight: 500 }}>{u.name}</div>
+                      <div style={{ fontSize: 11, color: "var(--c-secondary)" }}>{u.email}</div>
+                    </td>
+                    <td style={{ padding: "10px 16px", fontFamily: "var(--f-mono)" }}>
+                      {u.billingMode === "payg" ? "payg" : u.planId} ({u.status})
+                    </td>
+                    <td style={{ padding: "10px 16px", fontFamily: "var(--f-mono)" }}>
+                      {formatBytes(u.replicatedBytes)}
+                    </td>
+                    <td style={{ padding: "10px 16px", fontFamily: "var(--f-mono)" }}>
+                      {u.aiQueries}
+                    </td>
+                    <td style={{ padding: "10px 16px", fontFamily: "var(--f-mono)" }}>
+                      ${u.estimatedBillUsd.toFixed(2)}
+                    </td>
+                    <td style={{ padding: "10px 16px", textAlign: "right" }}>
+                      <div style={{ display: "inline-flex", gap: 6 }}>
+                        <select
+                          value={u.billingMode === "payg" ? "payg" : u.planId}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            if (val === "payg") {
+                              void changeUserPlan(u.id, { billingMode: "payg" });
+                            } else {
+                              void changeUserPlan(u.id, { billingMode: "plan", planId: val as "free" | "pro" | "scale" });
+                            }
+                          }}
+                          style={{
+                            height: 28,
+                            padding: "0 8px",
+                            borderRadius: "var(--r-sm)",
+                            border: "1px solid var(--c-border)",
+                            fontSize: 12,
+                          }}
+                        >
+                          <option value="free">Starter</option>
+                          <option value="pro">Pro</option>
+                          <option value="scale">Scale</option>
+                          <option value="payg">PAYG</option>
+                        </select>
+                        <button
+                          onClick={() =>
+                            void changeUserPlan(u.id, { status: u.status === "active" ? "past_due" : "active" })
+                          }
+                          style={nodeBtn}
+                        >
+                          {u.status === "active" ? "Suspend" : "Activate"}
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          {billingOverview && billingOverview.recentEvents.length > 0 && (
+            <div style={{
+              background: "var(--c-surface)",
+              border: "1px solid var(--c-border)",
+              borderRadius: "var(--r-lg)",
+              padding: 18,
+            }}>
+              <h3 style={{ fontSize: 15, fontWeight: 600, marginBottom: 12 }}>Recent Billing Events</h3>
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                {billingOverview.recentEvents.map((ev) => (
+                  <div
+                    key={ev._id}
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      fontSize: 13,
+                      padding: "8px 10px",
+                      borderRadius: "var(--r-sm)",
+                      background: "var(--c-neutral)",
+                    }}
+                  >
+                    <span>
+                      <strong>{ev.email}</strong> → {ev.planId} ({ev.billingMode})
+                    </span>
+                    <span style={{ fontFamily: "var(--f-mono)" }}>
+                      ${ev.amountUsd.toFixed(2)} · {new Date(ev.createdAt).toLocaleString()}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      ) : (
+        <>
       <div style={{
         display: "grid",
         gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
@@ -343,6 +515,8 @@ export default function Admin() {
           </button>
         </form>
       </div>
+        </>
+      )}
     </div>
   );
 }

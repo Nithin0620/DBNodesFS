@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import Admin from "./Admin";
+import Billing from "./Billing";
 import BrandLogo from "./BrandLogo";
 import Files from "./Files";
 import Landing from "./Landing";
@@ -16,7 +17,7 @@ import {
   type Health,
 } from "./api";
 
-type NavItem = "overview" | "files" | "search" | "admin";
+type NavItem = "overview" | "files" | "search" | "billing" | "admin";
 
 function isDashboardPath(pathname: string): boolean {
   return pathname === "/dashboard" || pathname.startsWith("/dashboard/");
@@ -57,10 +58,7 @@ export default function App() {
 
     getMe()
       .then(({ user: me }) => setUser(me))
-      .catch(() => {
-        clearStoredAuth();
-        setUser(null);
-      })
+      .catch(() => {})
       .finally(() => setCheckingAuth(false));
   }, []);
 
@@ -113,6 +111,7 @@ export default function App() {
     { id: "overview", label: "Overview" },
     { id: "files", label: "My Files" },
     { id: "search", label: "Search & Ask" },
+    { id: "billing", label: "Billing" },
     ...(isAdmin ? [{ id: "admin" as const, label: "Infrastructure" }] : []),
   ];
 
@@ -254,6 +253,7 @@ export default function App() {
         )}
         {nav === "files" && <Files />}
         {nav === "search" && <Search user={user} />}
+        {nav === "billing" && <Billing />}
         {nav === "admin" && isAdmin && <Admin />}
       </main>
 

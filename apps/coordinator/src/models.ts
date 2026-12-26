@@ -71,8 +71,41 @@ const userSchema = new Schema({
   createdAt: { type: Date, default: Date.now },
 });
 
+const subscriptionSchema = new Schema({
+  userId: { type: String, required: true, unique: true },
+  workspaceId: { type: String, required: true, index: true },
+  billingMode: { type: String, enum: ["plan", "payg"], default: "plan" },
+  planId: { type: String, enum: ["free", "pro", "scale"], default: "free" },
+  status: { type: String, enum: ["active", "past_due"], default: "active" },
+  updatedAt: { type: Date, default: Date.now },
+});
+
+const usageLedgerSchema = new Schema({
+  workspaceId: { type: String, required: true },
+  month: { type: String, required: true },
+  logicalBytes: { type: Number, default: 0 },
+  replicatedBytes: { type: Number, default: 0 },
+  downloadBytes: { type: Number, default: 0 },
+  aiQueries: { type: Number, default: 0 },
+});
+usageLedgerSchema.index({ workspaceId: 1, month: 1 }, { unique: true });
+
+const paymentEventSchema = new Schema({
+  userId: { type: String, required: true },
+  workspaceId: { type: String, required: true },
+  email: { type: String, required: true },
+  billingMode: { type: String, enum: ["plan", "payg"], required: true },
+  planId: { type: String, required: true },
+  amountUsd: { type: Number, required: true },
+  status: { type: String, enum: ["succeeded", "failed"], default: "succeeded" },
+  createdAt: { type: Date, default: Date.now },
+});
+
 export const File = mongoose.model("File", fileSchema);
 export const StorageNode = mongoose.model("StorageNode", storageNodeSchema);
 export const Settings = mongoose.model("Settings", settingsSchema);
 export const TextChunk = mongoose.model("TextChunk", textChunkSchema);
 export const User = mongoose.model("User", userSchema);
+export const Subscription = mongoose.model("Subscription", subscriptionSchema);
+export const UsageLedger = mongoose.model("UsageLedger", usageLedgerSchema);
+export const PaymentEvent = mongoose.model("PaymentEvent", paymentEventSchema);

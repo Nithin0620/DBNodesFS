@@ -17,20 +17,24 @@ export interface GoogleProfile {
 }
 
 const AUTH_SECRET = process.env.AUTH_SECRET ?? "dev-secret-change-me";
-const TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const TOKEN_TTL_SEC = 7 * 24 * 60 * 60;
+const JWT_HEADER = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
 
 export function signToken(data: Omit<TokenPayload, "exp">): string {
-  const payload: TokenPayload = { ...data, exp: Date.now() + TOKEN_TTL_MS };
-  const encoded = Buffer.from(JSON.stringify(payload)).toString("base64url");
-  const sig = createHmac("sha256", AUTH_SECRET).update(encoded).digest("base64url");
-  return `${encoded}.${sig}`;
+  const now = Math.floor(Date.now() / 1000);
+  const payload: TokenPayload = { ...data, exp: now + TOKEN_TTL_SEC };
+  const encoded = Buffer.from(JSON.stringify({ ...payload, iat: now })).toString("base64url");
+  const signingInput = `${JWT_HEADER}.${encoded}`;
+  const sig = createHmac("sha256", AUTH_SECRET).update(signingInput).digest("base64url");
+  return `${signingInput}.${sig}`;
 }
 
 export function verifyToken(token: string): TokenPayload | null {
   const parts = token.split(".");
-  if (parts.length !== 2) return null;
-  const [encoded, sig] = parts as [string, string];
-  const expected = createHmac("sha256", AUTH_SECRET).update(encoded).digest("base64url");
+  if (parts.length !== 3) return null;
+  const [header, encoded, sig] = parts as [string, string, string];
+  if (header !== JWT_HEADER) return null;
+  const expected = createHmac("sha256", AUTH_SECRET).update(`${header}.${encoded}`).digest("base64url");
   const sigBuf = Buffer.from(sig);
   const expBuf = Buffer.from(expected);
   if (sigBuf.length !== expBuf.length || !timingSafeEqual(sigBuf, expBuf)) {
@@ -38,7 +42,7 @@ export function verifyToken(token: string): TokenPayload | null {
   }
   try {
     const payload = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as TokenPayload;
-    if (!payload.userId || !payload.exp || payload.exp < Date.now()) {
+    if (!payload.userId || !payload.exp || payload.exp < Math.floor(Date.now() / 1000)) {
       return null;
     }
     return payload;

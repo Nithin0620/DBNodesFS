@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import {
   API_BASE,
   deleteFile,
+  getBillingSummary,
   getFileLocations,
   getStoredToken,
   listFiles,
@@ -21,6 +22,7 @@ export default function Files() {
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
   const [replicationFactor, setReplicationFactor] = useState<number | undefined>(undefined);
+  const [maxRf, setMaxRf] = useState<number>(3);
   const [error, setError] = useState("");
   const [locations, setLocations] = useState<FileLocationResponse | null>(null);
   const [loadingLoc, setLoadingLoc] = useState(false);
@@ -39,6 +41,13 @@ export default function Files() {
 
   useEffect(() => {
     void load();
+    getBillingSummary()
+      .then((b) => {
+        const cap = b.subscription.billingMode === "payg" ? 5 : b.plan.maxReplicationFactor;
+        setMaxRf(cap);
+        if (cap === 1) setReplicationFactor(1);
+      })
+      .catch(() => {});
   }, []);
 
   async function handleUpload(file: File | undefined) {
@@ -119,6 +128,7 @@ export default function Files() {
             value={replicationFactor ?? ""}
             onChange={(e) => setReplicationFactor(e.target.value ? Number(e.target.value) : undefined)}
             aria-label="Replication factor"
+            disabled={maxRf === 1}
             style={{
               height: 40,
               padding: "0 12px",
@@ -129,10 +139,12 @@ export default function Files() {
               fontFamily: "var(--f-mono)",
             }}
           >
-            <option value="">Auto replication</option>
-            <option value="1">1x (1 node)</option>
-            <option value="2">2x (2 nodes)</option>
-            <option value="3">3x (3 nodes)</option>
+            {maxRf > 1 && <option value="">Auto replication</option>}
+            {Array.from({ length: maxRf }, (_, i) => i + 1).map((n) => (
+              <option key={n} value={n}>
+                {n}x ({n} {n === 1 ? "node" : "nodes"})
+              </option>
+            ))}
           </select>
 
           <label style={{

@@ -9,7 +9,11 @@ import { Redis } from "ioredis";
 import mongoose from "mongoose";
 import {
   DEFAULT_TOP_K,
+  PAYG_RATES,
+  PLANS,
+  adminSubscriptionUpdateSchema,
   askRequestSchema,
+  billingSelectSchema,
   googleAuthSchema,
   heartbeatSchema,
   nodeStatusUpdateSchema,
@@ -19,10 +23,11 @@ import {
   searchRequestSchema,
   settingsUpdateSchema,
   uploadMetaSchema,
+  type PlanId,
 } from "@dbnodesfs/shared";
 import { createHttpLogger, createLogger } from "@dbnodesfs/shared/logger";
 import { isAdminEmail, signToken, verifyGoogleIdToken, verifyToken, type TokenPayload } from "./auth.js";
-import { File, Settings, StorageNode, User } from "./models.js";
+import { File, PaymentEvent, Settings, StorageNode, Subscription, UsageLedger, User } from "./models.js";
 import { chooseNodes } from "./placement.js";
 
 const log = createLogger("coordinator");
@@ -190,6 +195,180 @@ app.post("/internal/heartbeat", async (req, res) => {
   res.json({ status: "ok" });
 });
 
+function currentMonth(): string {
+  return new Date().toISOString().slice(0, 7);
+}
+
+async function getOrCreateSubscription(userId: string, workspaceId: string) {
+  const existing = await Subscription.findOne({ userId });
+  if (existing) return existing;
+  return Subscription.create({ userId, workspaceId, billingMode: "plan", planId: "free", status: "active" });
+}
+
+async function getOrCreateUsage(workspaceId: string, month = currentMonth()) {
+  const existing = await UsageLedger.findOne({ workspaceId, month });
+  if (existing) return existing;
+  return UsageLedger.create({ workspaceId, month });
+}
+
+function computeEstimatedBillUsd(
+  sub: { billingMode: string; planId: string },
+  usage: { replicatedBytes: number; downloadBytes: number; aiQueries: number },
+): number {
+  if (sub.billingMode === "plan") {
+    return PLANS[(sub.planId as PlanId) in PLANS ? (sub.planId as PlanId) : "free"].priceMonthlyUsd;
+  }
+  const gb = 1024 ** 3;
+  const raw =
+    (usage.replicatedBytes / gb) * PAYG_RATES.perReplicatedGbUsd +
+    (usage.downloadBytes / gb) * PAYG_RATES.perDownloadGbUsd +
+    usage.aiQueries * PAYG_RATES.perAiQueryUsd;
+  return Number(raw.toFixed(4));
+}
+
+app.get("/billing/summary", async (req, res) => {
+  const sub = await getOrCreateSubscription(req.user!.userId, req.user!.workspaceId);
+  const usage = await getOrCreateUsage(req.user!.workspaceId);
+  const plan = PLANS[(sub.planId as PlanId) in PLANS ? (sub.planId as PlanId) : "free"];
+  res.json({
+    subscription: sub,
+    plan,
+    usage,
+    estimatedBillUsd: computeEstimatedBillUsd(sub, usage),
+    plans: PLANS,
+    paygRates: PAYG_RATES,
+  });
+});
+
+app.post("/billing/checkout", async (req, res) => {
+  const parsed = billingSelectSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: { code: "INVALID_INPUT", message: parsed.error.message } });
+  }
+  const { billingMode, planId = "free" } = parsed.data;
+  const sub = await Subscription.findOneAndUpdate(
+    { userId: req.user!.userId },
+    {
+      $set: {
+        workspaceId: req.user!.workspaceId,
+        billingMode,
+        planId: billingMode === "plan" ? planId : "free",
+        status: "active",
+        updatedAt: new Date(),
+      },
+    },
+    { upsert: true, new: true },
+  );
+  const amountUsd = billingMode === "plan" ? PLANS[planId].priceMonthlyUsd : 0;
+  const event = await PaymentEvent.create({
+    userId: req.user!.userId,
+    workspaceId: req.user!.workspaceId,
+    email: req.user!.email,
+    billingMode,
+    planId: billingMode === "plan" ? planId : "payg",
+    amountUsd,
+    status: "succeeded",
+  });
+  res.json({ subscription: sub, event });
+});
+
+app.get("/admin/billing/overview", requireAdmin, async (_req, res) => {
+  const month = currentMonth();
+  const [subs, usages, recentEvents] = await Promise.all([
+    Subscription.find().lean(),
+    UsageLedger.find({ month }).lean(),
+    PaymentEvent.find().sort({ createdAt: -1 }).limit(20).lean(),
+  ]);
+  const usageMap = new Map(usages.map((u) => [u.workspaceId, u]));
+  const planCounts = { free: 0, pro: 0, scale: 0, payg: 0 };
+  let mrrUsd = 0;
+  let paygAccruedUsd = 0;
+
+  for (const sub of subs) {
+    if (sub.billingMode === "payg") {
+      planCounts.payg += 1;
+      const u = usageMap.get(sub.workspaceId);
+      if (u) paygAccruedUsd += computeEstimatedBillUsd(sub, u);
+    } else {
+      const pid = (sub.planId as PlanId) in PLANS ? (sub.planId as PlanId) : "free";
+      planCounts[pid] += 1;
+      if (sub.status === "active") mrrUsd += PLANS[pid].priceMonthlyUsd;
+    }
+  }
+
+  const totalReplicatedBytes = usages.reduce((s, u) => s + u.replicatedBytes, 0);
+  const totalLogicalBytes = usages.reduce((s, u) => s + u.logicalBytes, 0);
+
+  res.json({
+    month,
+    mrrUsd: Number(mrrUsd.toFixed(2)),
+    paygAccruedUsd: Number(paygAccruedUsd.toFixed(4)),
+    planCounts,
+    totalReplicatedBytes,
+    totalLogicalBytes,
+    recentEvents,
+  });
+});
+
+app.get("/admin/users", requireAdmin, async (_req, res) => {
+  const month = currentMonth();
+  const [users, subs, usages] = await Promise.all([
+    User.find().sort({ createdAt: -1 }).lean(),
+    Subscription.find().lean(),
+    UsageLedger.find({ month }).lean(),
+  ]);
+  const subMap = new Map(subs.map((s) => [s.userId, s]));
+  const usageMap = new Map(usages.map((u) => [u.workspaceId, u]));
+
+  const rows = users.map((u) => {
+    const id = String(u._id);
+    const sub = subMap.get(id) ?? { billingMode: "plan", planId: "free", status: "active" };
+    const usage = usageMap.get(u.workspaceId) ?? {
+      logicalBytes: 0,
+      replicatedBytes: 0,
+      downloadBytes: 0,
+      aiQueries: 0,
+    };
+    return {
+      id,
+      email: u.email,
+      name: u.name,
+      role: u.role,
+      workspaceId: u.workspaceId,
+      billingMode: sub.billingMode,
+      planId: sub.planId,
+      status: sub.status,
+      logicalBytes: usage.logicalBytes,
+      replicatedBytes: usage.replicatedBytes,
+      aiQueries: usage.aiQueries,
+      estimatedBillUsd: computeEstimatedBillUsd(sub, usage),
+      createdAt: u.createdAt,
+    };
+  });
+
+  res.json({ users: rows });
+});
+
+app.patch("/admin/users/:userId/subscription", requireAdmin, async (req, res) => {
+  const parsed = adminSubscriptionUpdateSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: { code: "INVALID_INPUT", message: parsed.error.message } });
+  }
+  const user = await User.findById(req.params.userId);
+  if (!user) {
+    return res.status(404).json({ error: { code: "NOT_FOUND", message: "user not found" } });
+  }
+  const sub = await Subscription.findOneAndUpdate(
+    { userId: user.id },
+    {
+      $set: { ...parsed.data, updatedAt: new Date() },
+      $setOnInsert: { workspaceId: user.workspaceId },
+    },
+    { upsert: true, new: true },
+  );
+  res.json({ subscription: sub });
+});
+
 app.get("/nodes", requireAdmin, async (_req, res) => {
   const nodes = await StorageNode.find().sort({ nodeId: 1 });
   res.json({ nodes });
@@ -283,7 +462,8 @@ app.put("/admin/settings", requireAdmin, async (req, res) => {
 app.post(
   "/files",
   express.raw({ type: "application/octet-stream", limit: "50mb" }),
-  async (req, res) => {
+  async (req, res, next) => {
+    try {
     const body = req.body as Buffer;
     if (!Buffer.isBuffer(body)) {
       return res.status(400).json({
@@ -306,7 +486,35 @@ app.post(
       return res.status(400).json({ error: { code: "INVALID_INPUT", message: parsed.error.message } });
     }
     const settings = await getSettings();
-    const factor = parsed.data.replicationFactor ?? settings.replicationFactor;
+    const sub = await getOrCreateSubscription(req.user!.userId, parsed.data.workspaceId);
+    const usage = await getOrCreateUsage(parsed.data.workspaceId);
+    if (sub.status === "past_due") {
+      return res.status(402).json({ error: { code: "PAYMENT_REQUIRED", message: "subscription past due" } });
+    }
+    const plan = PLANS[(sub.planId as PlanId) in PLANS ? (sub.planId as PlanId) : "free"];
+    const factor =
+      parsed.data.replicationFactor ??
+      (sub.billingMode === "plan" ? Math.min(settings.replicationFactor, plan.maxReplicationFactor) : settings.replicationFactor);
+
+    if (sub.billingMode === "plan" && req.user!.role !== "admin") {
+      if (factor > plan.maxReplicationFactor) {
+        return res.status(403).json({
+          error: {
+            code: "PLAN_LIMIT",
+            message: `${plan.name} plan allows up to ${plan.maxReplicationFactor}x replication`,
+          },
+        });
+      }
+      if (usage.logicalBytes + body.length > plan.storageQuotaBytes) {
+        return res.status(403).json({
+          error: {
+            code: "QUOTA_EXCEEDED",
+            message: `${plan.name} storage quota exceeded`,
+          },
+        });
+      }
+    }
+
     const nodes = await StorageNode.find({ status: "healthy" }).sort({ nodeId: 1 });
     if (nodes.length < factor) {
       return res.status(503).json({
@@ -353,8 +561,16 @@ app.post(
       indexStatus: "pending",
       chunks: storedChunks,
     });
+    await UsageLedger.findOneAndUpdate(
+      { workspaceId: file.workspaceId, month: currentMonth() },
+      { $inc: { logicalBytes: file.size, replicatedBytes: file.size * factor } },
+      { upsert: true },
+    );
     await indexQueue.add("index-file", { fileId: file.id, workspaceId: file.workspaceId });
     res.status(201).json({ file });
+    } catch (err) {
+      next(err);
+    }
   },
 );
 
@@ -436,6 +652,11 @@ app.get("/files/:id/download", async (req, res) => {
     }
     parts.push(data);
   }
+  await UsageLedger.findOneAndUpdate(
+    { workspaceId: file.workspaceId, month: currentMonth() },
+    { $inc: { downloadBytes: file.size } },
+    { upsert: true },
+  );
   res.setHeader("content-disposition", `attachment; filename="${file.filename}"`);
   res.type(file.mime).send(Buffer.concat(parts));
 });
@@ -467,6 +688,17 @@ app.post("/search", async (req, res) => {
   }
   const { query, topK = DEFAULT_TOP_K, fileIds } = parsed.data;
   const workspaceId = req.user!.role === "admin" ? parsed.data.workspaceId : req.user!.workspaceId;
+  const sub = await getOrCreateSubscription(req.user!.userId, workspaceId);
+  const usage = await getOrCreateUsage(workspaceId);
+  const plan = PLANS[(sub.planId as PlanId) in PLANS ? (sub.planId as PlanId) : "free"];
+  if (sub.billingMode === "plan" && req.user!.role !== "admin" && usage.aiQueries >= plan.aiQueriesLimit) {
+    return res.status(403).json({ error: { code: "QUOTA_EXCEEDED", message: "AI query quota exceeded" } });
+  }
+  await UsageLedger.findOneAndUpdate(
+    { workspaceId, month: currentMonth() },
+    { $inc: { aiQueries: 1 } },
+    { upsert: true },
+  );
 
   const [denseRes, sparseRes] = await Promise.all([
     fetch(`${EMBEDDER_URL}/embed/dense`, {
@@ -532,6 +764,17 @@ app.post("/ask", async (req, res) => {
   }
   const { question, topK = DEFAULT_TOP_K, fileIds } = parsed.data;
   const workspaceId = req.user!.role === "admin" ? parsed.data.workspaceId : req.user!.workspaceId;
+  const sub = await getOrCreateSubscription(req.user!.userId, workspaceId);
+  const usage = await getOrCreateUsage(workspaceId);
+  const plan = PLANS[(sub.planId as PlanId) in PLANS ? (sub.planId as PlanId) : "free"];
+  if (sub.billingMode === "plan" && req.user!.role !== "admin" && usage.aiQueries >= plan.aiQueriesLimit) {
+    return res.status(403).json({ error: { code: "QUOTA_EXCEEDED", message: "AI query quota exceeded" } });
+  }
+  await UsageLedger.findOneAndUpdate(
+    { workspaceId, month: currentMonth() },
+    { $inc: { aiQueries: 1 } },
+    { upsert: true },
+  );
 
   const [denseRes, sparseRes] = await Promise.all([
     fetch(`${EMBEDDER_URL}/embed/dense`, {
@@ -609,6 +852,12 @@ app.use((_req, res) => {
   res.status(404).json({ error: { code: "NOT_FOUND", message: "route not found" } });
 });
 
+app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  const message = err instanceof Error ? err.message : "internal server error";
+  log.error({ err }, "unhandled route error");
+  res.status(500).json({ error: { code: "INTERNAL_ERROR", message } });
+});
+
 function spawnNode(nodeId: string, port: number) {
   if (process.env.NODE_ENV === "production" || process.env.IS_DOCKER) {
     log.info({ nodeId, port }, "in container environment, skipping local process spawn");
@@ -670,7 +919,15 @@ async function reconcileNodes() {
 
 async function main() {
   await mongoose.connect(process.env.MONGO_URI ?? "mongodb://localhost:27017/dbnodesfs");
-  await Promise.all([File.init(), StorageNode.init(), Settings.init(), User.init()]);
+  await Promise.all([
+    File.init(),
+    StorageNode.init(),
+    Settings.init(),
+    User.init(),
+    Subscription.init(),
+    UsageLedger.init(),
+    PaymentEvent.init(),
+  ]);
   const port = Number(process.env.COORDINATOR_PORT ?? 4000);
   app.listen(port, () => log.info({ port }, "coordinator listening"));
 
