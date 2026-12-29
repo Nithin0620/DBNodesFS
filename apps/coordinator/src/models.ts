@@ -55,9 +55,6 @@ const textChunkSchema = new Schema({
   workspaceId: { type: String, required: true, index: true },
   chunkIndex: { type: Number, required: true },
   text: { type: String, required: true },
-  denseVector: { type: [Number], default: undefined },
-  sparseIndices: { type: [Number], default: undefined },
-  sparseValues: { type: [Number], default: undefined },
   createdAt: { type: Date, default: Date.now },
 });
 

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import BrandLogo from "./BrandLogo";
+import Footer from "./Footer";
 import { loginWithGoogle, setStoredAuth, type AuthUser } from "./api";
 
 declare global {
@@ -126,7 +127,7 @@ export default function Landing({
   const activeQuery = SAMPLE_QUERIES[activeQueryIdx]!;
 
   return (
-    <div style={{ minHeight: "100vh", display: "flex", flexDirection: "column", background: "var(--color-paper-white)" }}>
+    <div id="top" style={{ minHeight: "100vh", display: "flex", flexDirection: "column", background: "var(--color-paper-white)" }}>
       {/* Acid-lime promotional top strip */}
       <div style={{
         background: "var(--color-hiring-lime)",
@@ -822,69 +823,7 @@ export default function Landing({
         </div>
       </section>
 
-      {/* Modern Branded Footer */}
-      <footer style={{
-        background: "var(--color-ux-black)",
-        color: "var(--color-paper-white)",
-        padding: "56px 24px 32px",
-        marginTop: "auto",
-      }}>
-        <div style={{ maxWidth: 1024, margin: "0 auto" }}>
-          <div style={{
-            display: "grid",
-            gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
-            gap: 32,
-            paddingBottom: 40,
-            borderBottom: "1px solid rgba(255,255,255,0.12)",
-          }}>
-            <div style={{ gridColumn: "span 1" }}>
-              <BrandLogo dark />
-              <p style={{ color: "var(--color-cool-grey)", fontSize: 13, lineHeight: "20px", marginTop: 12, maxWidth: 260 }}>
-                Educational distributed file system with chunk-level replication and hybrid AI search.
-              </p>
-            </div>
-
-            <div>
-              <div style={{ fontSize: 12, fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.06em", color: "var(--color-hiring-lime)", marginBottom: 12 }}>
-                Product
-              </div>
-              <div style={{ display: "flex", flexDirection: "column", gap: 8, fontSize: 13, color: "var(--color-cool-grey)" }}>
-                <a href="#simulator" style={{ color: "inherit", textDecoration: "none" }}>Cluster Simulator</a>
-                <a href="#how-it-works" style={{ color: "inherit", textDecoration: "none" }}>How it works</a>
-                <a href="#architecture" style={{ color: "inherit", textDecoration: "none" }}>Architecture</a>
-              </div>
-            </div>
-
-            <div>
-              <div style={{ fontSize: 12, fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.06em", color: "var(--color-hiring-lime)", marginBottom: 12 }}>
-                Workspace
-              </div>
-              <div style={{ display: "flex", flexDirection: "column", gap: 8, fontSize: 13, color: "var(--color-cool-grey)" }}>
-                <span>Google Sign-In Auth</span>
-                <span>Chunk Storage Map</span>
-                <span>Hybrid Vector Search</span>
-              </div>
-            </div>
-          </div>
-
-          <div style={{
-            paddingTop: 24,
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            flexWrap: "wrap",
-            gap: 12,
-            fontSize: 12,
-            color: "var(--color-cool-grey)",
-          }}>
-            <span>© {new Date().getFullYear()} DBNodesFS</span>
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-              <span style={{ width: 6, height: 6, borderRadius: "999px", background: "var(--color-hiring-lime)" }} />
-              SHA-256 Verified · Round-Robin Placement
-            </span>
-          </div>
-        </div>
-      </footer>
+      <Footer />
     </div>
   );
 }

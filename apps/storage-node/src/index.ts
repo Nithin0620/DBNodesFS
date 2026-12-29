@@ -10,10 +10,17 @@ const port = Number(process.env.STORAGE_NODE_PORT ?? 5001);
 const dataDir = process.env.STORAGE_NODE_DATA_DIR ?? "./data";
 const coordinatorUrl = process.env.COORDINATOR_URL ?? "http://localhost:4000";
 const advertiseUrl = process.env.STORAGE_NODE_ADVERTISE_URL ?? `http://localhost:${port}`;
+const internalToken = process.env.INTERNAL_TOKEN ?? "";
 const log = createLogger(`storage-node:${nodeId}`);
 const app = express();
 
 app.use(createHttpLogger(log));
+app.use("/internal", (req, res, next) => {
+  if (internalToken && req.headers["x-internal-token"] !== internalToken) {
+    return res.status(401).json({ error: { code: "UNAUTHORIZED", message: "invalid internal token" } });
+  }
+  next();
+});
 
 function chunkPath(hash: string): string {
   return join(dataDir, "chunks", hash.slice(0, 2), hash);
@@ -72,7 +79,10 @@ async function sendHeartbeat(): Promise<void> {
     };
     const res = await fetch(`${coordinatorUrl}/internal/heartbeat`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: {
+        "content-type": "application/json",
+        ...(internalToken ? { "x-internal-token": internalToken } : {}),
+      },
       body: JSON.stringify(body),
     });
     if (!res.ok) {

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { QdrantClient } from "@qdrant/js-client-rest";
 import { Worker } from "bullmq";
 import { Redis } from "ioredis";
@@ -14,6 +15,10 @@ const connection = new Redis(process.env.REDIS_URL ?? "redis://localhost:6379", 
 });
 const EMBEDDER_URL = process.env.EMBEDDER_URL ?? "http://localhost:8000";
 const QDRANT_URL = process.env.QDRANT_URL ?? "http://localhost:6333";
+const INTERNAL_TOKEN = process.env.INTERNAL_TOKEN ?? "";
+const internalHeaders: Record<string, string> = INTERNAL_TOKEN
+  ? { "x-internal-token": INTERNAL_TOKEN }
+  : {};
 const COLLECTION = "chunks";
 const DENSE_DIM = 384;
 const TEXT_CHUNK_SIZE = 512;
@@ -41,9 +46,6 @@ const textChunkSchema = new Schema({
   workspaceId: { type: String, required: true, index: true },
   chunkIndex: { type: Number, required: true },
   text: { type: String, required: true },
-  denseVector: { type: [Number], default: undefined },
-  sparseIndices: { type: [Number], default: undefined },
-  sparseValues: { type: [Number], default: undefined },
   createdAt: { type: Date, default: Date.now },
 });
 const TextChunk = mongoose.model("TextChunk", textChunkSchema);
@@ -73,10 +75,12 @@ async function ensureCollection() {
 
 await ensureCollection();
 
-function chunkId(fileId: string, chunkIndex: number): number {
-  const hex = fileId.slice(0, 12);
-  const base = parseInt(hex, 16);
-  return (base * 1000 + chunkIndex) % Number.MAX_SAFE_INTEGER;
+function chunkId(fileId: string, chunkIndex: number): string {
+  const bytes = createHash("sha256").update(`${fileId}:${chunkIndex}`).digest().subarray(0, 16);
+  bytes[6] = (bytes[6]! & 0x0f) | 0x40;
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+  const hex = bytes.toString("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
 }
 
 function splitText(text: string): string[] {
@@ -92,10 +96,17 @@ function splitText(text: string): string[] {
 new Worker<{ fileId: string }>(
   QUEUE_GC,
   async (job) => {
-    const file = await files.findOne({ _id: new mongoose.Types.ObjectId(job.data.fileId) });
+    const oid = new mongoose.Types.ObjectId(job.data.fileId);
+    const file = await files.findOne({ _id: oid });
     if (!file || file.status !== "deleted") {
       return { deleted: 0 };
     }
+    await TextChunk.deleteMany({ fileId: oid });
+    await qdrant
+      .delete(COLLECTION, {
+        filter: { must: [{ key: "fileId", match: { value: job.data.fileId } }] },
+      })
+      .catch((err) => log.warn({ err, fileId: job.data.fileId }, "qdrant delete failed"));
     const hashes = [...new Set(file.chunks.map((chunk) => chunk.sha256))];
     const urls = (await nodes.find().toArray()).map((node) => node.advertiseUrl);
     let deleted = 0;
@@ -108,7 +119,10 @@ new Worker<{ fileId: string }>(
         continue;
       }
       for (const url of urls) {
-        const response = await fetch(`${url}/internal/chunks/${sha256}`, { method: "DELETE" });
+        const response = await fetch(`${url}/internal/chunks/${sha256}`, {
+          method: "DELETE",
+          headers: internalHeaders,
+        });
         if (response.ok) {
           deleted += 1;
         }
@@ -147,20 +161,29 @@ new Worker<IndexJobData>(
 
       const parts: Buffer[] = [];
       for (const chunk of file.chunks) {
-        const nodeId = chunk.nodeIds.find((id) => healthy.has(id));
-        const url = nodeId ? healthy.get(nodeId) : undefined;
-        if (!url) {
+        const candidateUrls = chunk.nodeIds
+          .map((id) => healthy.get(id))
+          .filter((url): url is string => Boolean(url));
+        if (candidateUrls.length === 0) {
           await files.updateOne({ _id: oid }, { $set: { indexStatus: "failed" } });
           log.error({ fileId, chunk: chunk.sha256 }, "index failed: no healthy replica");
           return { status: "failed" };
         }
-        const res = await fetch(`${url}/internal/chunks/${chunk.sha256}`);
-        if (!res.ok) {
+        let data: Buffer | null = null;
+        for (const url of candidateUrls) {
+          const res = await fetch(`${url}/internal/chunks/${chunk.sha256}`, {
+            headers: internalHeaders,
+          }).catch(() => null);
+          if (!res?.ok) continue;
+          data = Buffer.from(await res.arrayBuffer());
+          break;
+        }
+        if (!data) {
           await files.updateOne({ _id: oid }, { $set: { indexStatus: "failed" } });
           log.error({ fileId, chunk: chunk.sha256 }, "index failed: fetch error");
           return { status: "failed" };
         }
-        parts.push(Buffer.from(await res.arrayBuffer()));
+        parts.push(data);
       }
 
       const rawBuffer = Buffer.concat(parts);
@@ -186,16 +209,18 @@ new Worker<IndexJobData>(
 
       await files.updateOne({ _id: oid }, { $set: { indexStatus: "indexing" } });
 
-      const denseRes = await fetch(`${EMBEDDER_URL}/embed/dense`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ texts: textChunks }),
-      });
-      const sparseRes = await fetch(`${EMBEDDER_URL}/embed/sparse`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ texts: textChunks }),
-      });
+      const [denseRes, sparseRes] = await Promise.all([
+        fetch(`${EMBEDDER_URL}/embed/dense`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ texts: textChunks }),
+        }),
+        fetch(`${EMBEDDER_URL}/embed/sparse`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ texts: textChunks }),
+        }),
+      ]);
 
       if (!denseRes.ok || !sparseRes.ok) {
         await files.updateOne({ _id: oid }, { $set: { indexStatus: "failed" } });
@@ -215,18 +240,18 @@ new Worker<IndexJobData>(
         workspaceId,
         chunkIndex: i,
         text,
-        denseVector: denseVectors[i]!,
-        sparseIndices: sparseVectors[i]!.indices,
-        sparseValues: sparseVectors[i]!.values,
       }));
       await TextChunk.insertMany(docs);
 
       await qdrant.upsert(COLLECTION, {
-        points: docs.map((doc) => ({
+        points: docs.map((doc, i) => ({
           id: chunkId(fileId, doc.chunkIndex),
           vector: {
-            dense: doc.denseVector,
-            sparse: { indices: doc.sparseIndices, values: doc.sparseValues },
+            dense: denseVectors[i]!,
+            sparse: {
+              indices: sparseVectors[i]!.indices,
+              values: sparseVectors[i]!.values,
+            },
           },
           payload: {
             fileId,
@@ -289,7 +314,9 @@ new Worker<{ nodeId: string }>(
         const sourceUrl = sourceId ? reachable.get(sourceId) : undefined;
         if (!sourceUrl) continue;
 
-        const dataRes = await fetch(`${sourceUrl}/internal/chunks/${chunk.sha256}`);
+        const dataRes = await fetch(`${sourceUrl}/internal/chunks/${chunk.sha256}`, {
+          headers: internalHeaders,
+        });
         if (!dataRes.ok) continue;
         const data = Buffer.from(await dataRes.arrayBuffer());
 
@@ -298,7 +325,7 @@ new Worker<{ nodeId: string }>(
         for (const target of targets) {
           const putRes = await fetch(`${target.advertiseUrl}/internal/chunks/${chunk.sha256}`, {
             method: "PUT",
-            headers: { "content-type": "application/octet-stream" },
+            headers: { "content-type": "application/octet-stream", ...internalHeaders },
             body: data,
           });
           if (putRes.ok) {

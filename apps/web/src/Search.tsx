@@ -1,5 +1,135 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { api, listFiles, type AuthUser, type Citation, type FileRecord, type SearchHit } from "./api";
+
+function renderInline(text: string): ReactNode[] {
+  const token = /(\*\*[^*]+\*\*|`[^`]+`|\*[^*]+\*|\[\d+(?:\s*,\s*\d+)*\])/g;
+  return text.split(token).map((part, i) => {
+    if (part.startsWith("**") && part.endsWith("**")) {
+      return <strong key={i} style={{ fontWeight: 600, color: "var(--c-primary)" }}>{part.slice(2, -2)}</strong>;
+    }
+    if (part.startsWith("`") && part.endsWith("`")) {
+      return (
+        <code
+          key={i}
+          style={{
+            fontFamily: "var(--f-mono)",
+            fontSize: 12.5,
+            padding: "1px 5px",
+            borderRadius: "var(--r-sm)",
+            background: "var(--c-neutral)",
+            border: "1px solid var(--c-border)",
+          }}
+        >
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    if (part.startsWith("*") && part.endsWith("*") && part.length > 2) {
+      return <em key={i}>{part.slice(1, -1)}</em>;
+    }
+    if (/^\[\d+(?:\s*,\s*\d+)*\]$/.test(part)) {
+      return (
+        <span
+          key={i}
+          style={{
+            fontFamily: "var(--f-mono)",
+            fontSize: 11,
+            fontWeight: 600,
+            padding: "1px 6px",
+            marginLeft: 2,
+            borderRadius: "var(--r-full)",
+            background: "var(--c-mist)",
+            border: "1px solid var(--c-border)",
+            color: "var(--c-primary)",
+            verticalAlign: "middle",
+          }}
+        >
+          {part}
+        </span>
+      );
+    }
+    return part;
+  });
+}
+
+function FormattedAnswer({ text }: { text: string }) {
+  const lines = text.split("\n");
+  const blocks: ReactNode[] = [];
+  let listItems: { indent: number; content: string; ordered: boolean }[] = [];
+
+  function flushList(key: string) {
+    if (listItems.length === 0) return;
+    const ordered = listItems[0]!.ordered;
+    const Tag = ordered ? "ol" : "ul";
+    blocks.push(
+      <Tag
+        key={key}
+        style={{
+          margin: 0,
+          paddingLeft: 20,
+          display: "flex",
+          flexDirection: "column",
+          gap: 6,
+          listStylePosition: "outside",
+        }}
+      >
+        {listItems.map((item, idx) => (
+          <li
+            key={idx}
+            style={{
+              marginLeft: item.indent >= 2 ? 18 : 0,
+              listStyleType: ordered ? "decimal" : item.indent >= 2 ? "circle" : "disc",
+              lineHeight: "23px",
+            }}
+          >
+            {renderInline(item.content)}
+          </li>
+        ))}
+      </Tag>,
+    );
+    listItems = [];
+  }
+
+  lines.forEach((raw, idx) => {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      flushList(`list-${idx}`);
+      return;
+    }
+    const bullet = raw.match(/^(\s*)[*-]\s+(.*)$/);
+    if (bullet) {
+      listItems.push({ indent: bullet[1]!.length, content: bullet[2]!, ordered: false });
+      return;
+    }
+    const numbered = raw.match(/^(\s*)\d+\.\s+(.*)$/);
+    if (numbered) {
+      listItems.push({ indent: numbered[1]!.length, content: numbered[2]!, ordered: true });
+      return;
+    }
+    flushList(`list-${idx}`);
+    const heading = trimmed.match(/^#{1,3}\s+(.*)$/);
+    if (heading) {
+      blocks.push(
+        <h3 key={`h-${idx}`} style={{ fontSize: 15, fontWeight: 600, color: "var(--c-primary)", marginTop: 4 }}>
+          {renderInline(heading[1]!)}
+        </h3>,
+      );
+      return;
+    }
+    blocks.push(
+      <p key={`p-${idx}`} style={{ margin: 0, lineHeight: "23px" }}>
+        {renderInline(trimmed)}
+      </p>,
+    );
+  });
+  flushList("list-end");
+
+  return (
+    <div style={{ fontSize: 14, color: "var(--color-charcoal-copy)", display: "flex", flexDirection: "column", gap: 10 }}>
+      {blocks}
+    </div>
+  );
+}
 
 export default function Search({ user }: { user: AuthUser }) {
   const [mode, setMode] = useState<"search" | "ask">("search");
@@ -191,8 +321,8 @@ export default function Search({ user }: { user: AuthUser }) {
           borderRadius: "var(--r-lg)",
           padding: 20,
         }}>
-          <div style={{ fontSize: 14, lineHeight: "22px", whiteSpace: "pre-wrap", marginBottom: 16 }}>
-            {answer}
+          <div style={{ marginBottom: 16 }}>
+            <FormattedAnswer text={answer} />
           </div>
           {citations.length > 0 && (
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap", borderTop: "1px solid var(--c-border)", paddingTop: 12 }}>

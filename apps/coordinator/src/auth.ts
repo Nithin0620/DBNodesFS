@@ -16,7 +16,11 @@ export interface GoogleProfile {
   picture: string;
 }
 
-const AUTH_SECRET = process.env.AUTH_SECRET ?? "dev-secret-change-me";
+const AUTH_SECRET =
+  process.env.AUTH_SECRET ?? (process.env.NODE_ENV === "production" ? "" : "dev-secret-change-me");
+if (!AUTH_SECRET) {
+  throw new Error("AUTH_SECRET is required in production");
+}
 const TOKEN_TTL_SEC = 7 * 24 * 60 * 60;
 const JWT_HEADER = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
 

@@ -10,6 +10,7 @@ x-app-env: &app-env
   QDRANT_API_KEY: ${QDRANT_API_KEY:-}
   EMBEDDER_URL: http://embedder:8000
   COORDINATOR_URL: http://coordinator:4000
+  INTERNAL_TOKEN: ${INTERNAL_TOKEN:-}
 
 services:
   mongo:
@@ -69,7 +70,9 @@ services:
       <<: *app-env
       APP: coordinator
       COORDINATOR_PORT: 4000
-      API_TOKEN: dev-token
+      API_TOKEN: ${API_TOKEN:-dev-token}
+      AUTH_SECRET: ${AUTH_SECRET:-dev-secret-change-me}
+      CORS_ORIGIN: ${CORS_ORIGIN:-*}
     ports: ["4000:4000"]
     depends_on: [mongo, redis]
 
@@ -78,7 +81,7 @@ services:
     environment:
       <<: *app-env
       APP: worker
-    depends_on: [redis, embedder]
+    depends_on: [mongo, redis, qdrant, embedder]
 
   embedder:
     build: ./apps/embedder

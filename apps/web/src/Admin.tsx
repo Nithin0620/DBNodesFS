@@ -449,7 +449,15 @@ export default function Admin() {
                         Activate
                       </button>
                     ) : (
-                      <span style={{ color: "var(--c-error)", fontFamily: "var(--f-mono)" }}>offline</span>
+                      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                        <span style={{ color: "var(--c-error)", fontFamily: "var(--f-mono)" }}>offline</span>
+                        <button
+                          onClick={() => void setNodeStatus(node.nodeId, "healthy")}
+                          style={nodeBtn}
+                        >
+                          Activate
+                        </button>
+                      </div>
                     )}
                   </div>
                 </div>

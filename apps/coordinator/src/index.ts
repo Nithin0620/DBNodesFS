@@ -43,15 +43,25 @@ const qdrant = new QdrantClient({
   ...(process.env.QDRANT_API_KEY ? { apiKey: process.env.QDRANT_API_KEY } : {}),
 });
 const EMBEDDER_URL = process.env.EMBEDDER_URL ?? "http://localhost:8000";
+const LLM_API_KEY = process.env.LLM_API_KEY ?? "";
+const LLM_BASE_URL = (process.env.LLM_BASE_URL ?? "https://api.openai.com/v1").replace(/\/+$/, "");
+const LLM_MODEL = process.env.LLM_MODEL ?? "gpt-4o-mini";
 const COLLECTION = "chunks";
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 
 import type { ChildProcess } from "node:child_process";
 const spawnedNodes = new Map<string, ChildProcess>();
 
+const CORS_ORIGIN = process.env.CORS_ORIGIN ?? "*";
+const INTERNAL_TOKEN = process.env.INTERNAL_TOKEN ?? "";
+
+function internalHeaders(): Record<string, string> {
+  return INTERNAL_TOKEN ? { "x-internal-token": INTERNAL_TOKEN } : {};
+}
+
 app.use(createHttpLogger(log));
 app.use((req, res, next) => {
-  res.header("Access-Control-Allow-Origin", "*");
+  res.header("Access-Control-Allow-Origin", CORS_ORIGIN);
   res.header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
   res.header("Access-Control-Allow-Headers", "Content-Type, Authorization");
   if (req.method === "OPTIONS") {
@@ -79,7 +89,13 @@ function requireAdmin(req: express.Request, res: express.Response, next: express
 }
 
 app.use((req, res, next) => {
-  if (req.path === "/health" || req.path === "/auth/google" || req.path.startsWith("/internal/")) {
+  if (req.path === "/health" || req.path === "/auth/google") {
+    return next();
+  }
+  if (req.path.startsWith("/internal/")) {
+    if (INTERNAL_TOKEN && req.headers["x-internal-token"] !== INTERNAL_TOKEN) {
+      return res.status(401).json({ error: { code: "UNAUTHORIZED", message: "invalid internal token" } });
+    }
     return next();
   }
   const auth = req.headers.authorization ?? "";
@@ -183,15 +199,12 @@ app.post("/internal/heartbeat", async (req, res) => {
     return res.status(400).json({ error: { code: "INVALID_INPUT", message: parsed.error.message } });
   }
   const { nodeId, ...metrics } = parsed.data;
-  const isSpawned = spawnedNodes.has(nodeId);
   await StorageNode.findOneAndUpdate(
     { nodeId },
     { $set: { ...metrics, lastHeartbeatAt: new Date() }, $setOnInsert: { status: "healthy" } },
     { upsert: true },
   );
-  if (isSpawned) {
-    await StorageNode.updateOne({ nodeId, status: "down" }, { $set: { status: "healthy" } });
-  }
+  await StorageNode.updateOne({ nodeId, status: "down" }, { $set: { status: "healthy" } });
   res.json({ status: "ok" });
 });
 
@@ -529,22 +542,42 @@ app.post(
     }
     const chunks = splitChunks(body, settings.chunkSizeBytes);
     const storedChunks: { index: number; sha256: string; size: number; nodeIds: string[] }[] = [];
+    const written: { url: string; sha256: string }[] = [];
+    async function rollbackWritten() {
+      for (const item of written) {
+        const refs = await File.countDocuments({ "chunks.sha256": item.sha256, status: { $ne: "deleted" } });
+        if (refs === 0) {
+          await fetch(`${item.url}/internal/chunks/${item.sha256}`, {
+            method: "DELETE",
+            headers: internalHeaders(),
+          }).catch(() => {});
+        }
+      }
+    }
     for (const chunk of chunks) {
       const targets = chooseNodes(nodes, factor, chunk.index);
-      for (const node of targets) {
-        const response = await fetch(`${node.advertiseUrl}/internal/chunks/${chunk.sha256}`, {
-          method: "PUT",
-          headers: { "content-type": "application/octet-stream" },
-          body: chunk.data,
+      const results = await Promise.all(
+        targets.map(async (node) => {
+          const response = await fetch(`${node.advertiseUrl}/internal/chunks/${chunk.sha256}`, {
+            method: "PUT",
+            headers: { "content-type": "application/octet-stream", ...internalHeaders() },
+            body: chunk.data,
+          }).catch(() => null);
+          return { node, ok: Boolean(response?.ok) };
+        }),
+      );
+      for (const r of results) {
+        if (r.ok) written.push({ url: r.node.advertiseUrl, sha256: chunk.sha256 });
+      }
+      const failed = results.find((r) => !r.ok);
+      if (failed) {
+        await rollbackWritten();
+        return res.status(502).json({
+          error: {
+            code: "WRITE_FAILED",
+            message: `failed to write chunk ${chunk.index} to ${failed.node.nodeId}`,
+          },
         });
-        if (!response.ok) {
-          return res.status(502).json({
-            error: {
-              code: "WRITE_FAILED",
-              message: `failed to write chunk ${chunk.index} to ${node.nodeId}`,
-            },
-          });
-        }
       }
       storedChunks.push({
         index: chunk.index,
@@ -634,23 +667,29 @@ app.get("/files/:id/download", async (req, res) => {
   const healthy = new Map(nodes.map((node) => [node.nodeId, node.advertiseUrl]));
   const parts: Buffer[] = [];
   for (const chunk of file.chunks) {
-    const nodeId = chunk.nodeIds.find((id) => healthy.has(id));
-    const url = nodeId ? healthy.get(nodeId) : undefined;
-    if (!url) {
+    const candidateUrls = chunk.nodeIds
+      .map((id) => healthy.get(id))
+      .filter((url): url is string => Boolean(url));
+    if (candidateUrls.length === 0) {
       return res.status(503).json({
         error: { code: "NO_REPLICA", message: `no healthy replica for chunk ${chunk.index}` },
       });
     }
-    const response = await fetch(`${url}/internal/chunks/${chunk.sha256}`);
-    if (!response.ok) {
-      return res.status(502).json({
-        error: { code: "READ_FAILED", message: `failed to read chunk ${chunk.index} from ${nodeId}` },
-      });
+    let data: Buffer | null = null;
+    for (const url of candidateUrls) {
+      const response = await fetch(`${url}/internal/chunks/${chunk.sha256}`, {
+        headers: internalHeaders(),
+      }).catch(() => null);
+      if (!response?.ok) continue;
+      const buf = Buffer.from(await response.arrayBuffer());
+      if (sha256(buf) === chunk.sha256) {
+        data = buf;
+        break;
+      }
     }
-    const data = Buffer.from(await response.arrayBuffer());
-    if (sha256(data) !== chunk.sha256) {
+    if (!data) {
       return res.status(502).json({
-        error: { code: "BAD_CHUNK", message: `chunk ${chunk.index} failed hash verification` },
+        error: { code: "READ_FAILED", message: `failed to read chunk ${chunk.index} from any healthy replica` },
       });
     }
     parts.push(data);
@@ -660,7 +699,8 @@ app.get("/files/:id/download", async (req, res) => {
     { $inc: { downloadBytes: file.size } },
     { upsert: true },
   );
-  res.setHeader("content-disposition", `attachment; filename="${file.filename}"`);
+  const safeName = file.filename.replace(/[\r\n"\\]/g, "_");
+  res.setHeader("content-disposition", `attachment; filename="${safeName}"`);
   res.type(file.mime).send(Buffer.concat(parts));
 });
 
@@ -669,7 +709,7 @@ app.delete("/files/:id", async (req, res) => {
     return res.status(404).json({ error: { code: "NOT_FOUND", message: "file not found" } });
   }
   const existing = await File.findById(req.params.id);
-  if (!existing || (existing.workspaceId !== req.user!.workspaceId && req.user!.role !== "admin")) {
+  if (!existing || existing.status === "deleted" || (existing.workspaceId !== req.user!.workspaceId && req.user!.role !== "admin")) {
     return res.status(404).json({ error: { code: "NOT_FOUND", message: "file not found" } });
   }
   const file = await File.findByIdAndUpdate(
@@ -680,6 +720,15 @@ app.delete("/files/:id", async (req, res) => {
   if (!file) {
     return res.status(404).json({ error: { code: "NOT_FOUND", message: "file not found" } });
   }
+  const factor = file.chunks[0]?.nodeIds.length ?? 1;
+  await UsageLedger.updateOne(
+    { workspaceId: file.workspaceId, month: currentMonth(), logicalBytes: { $gte: file.size } },
+    { $inc: { logicalBytes: -file.size } },
+  );
+  await UsageLedger.updateOne(
+    { workspaceId: file.workspaceId, month: currentMonth(), replicatedBytes: { $gte: file.size * factor } },
+    { $inc: { replicatedBytes: -(file.size * factor) } },
+  );
   await gcQueue.add("delete-file", { fileId: file.id });
   res.json({ file });
 });
@@ -752,13 +801,41 @@ app.post("/search", async (req, res) => {
   }));
 
   const hitFileIds = [...new Set(rawHits.map((h) => h.fileId))];
-  const fileDocs = await File.find({ _id: { $in: hitFileIds } }, "filename").lean();
+  const fileDocs = await File.find({ _id: { $in: hitFileIds }, status: "committed" }, "filename").lean();
   const nameMap = new Map(fileDocs.map((f) => [String(f._id), f.filename as string]));
 
-  const hits = rawHits.map((h) => ({ ...h, filename: nameMap.get(h.fileId) ?? h.fileId }));
+  const hits = rawHits
+    .filter((h) => nameMap.has(h.fileId))
+    .map((h) => ({ ...h, filename: nameMap.get(h.fileId)! }));
 
   res.json({ hits });
 });
+
+async function synthesizeAnswer(question: string, context: string): Promise<string | null> {
+  if (!LLM_API_KEY) return null;
+  const res = await fetch(`${LLM_BASE_URL}/chat/completions`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      authorization: `Bearer ${LLM_API_KEY}`,
+    },
+    body: JSON.stringify({
+      model: LLM_MODEL,
+      messages: [
+        {
+          role: "system",
+          content: "Answer the question using only the provided snippets. Cite snippet numbers like [1], [2].",
+        },
+        { role: "user", content: `Question: ${question}\n\nSnippets:\n${context}` },
+      ],
+    }),
+  }).catch(() => null);
+  if (!res?.ok) return null;
+  const data = (await res.json().catch(() => null)) as {
+    choices?: { message?: { content?: string } }[];
+  } | null;
+  return data?.choices?.[0]?.message?.content?.trim() || null;
+}
 
 app.post("/ask", async (req, res) => {
   const parsed = askRequestSchema.safeParse(req.body);
@@ -831,16 +908,22 @@ app.post("/ask", async (req, res) => {
   }));
 
   const askFileIds = [...new Set(rawHits.map((h) => h.fileId))];
-  const askFileDocs = await File.find({ _id: { $in: askFileIds } }, "filename").lean();
+  const askFileDocs = await File.find({ _id: { $in: askFileIds }, status: "committed" }, "filename").lean();
   const askNameMap = new Map(askFileDocs.map((f) => [String(f._id), f.filename as string]));
+  const liveHits = rawHits.filter((h) => askNameMap.has(h.fileId));
 
-  const context = rawHits.map((h, i) => `[${i + 1}] (${askNameMap.get(h.fileId) ?? h.fileId}) ${h.text}`).join("\n\n");
-  const answer = `Based on the indexed content:\n\n${context}`;
+  if (liveHits.length === 0) {
+    return res.json({ answer: "No relevant content found.", citations: [] });
+  }
 
-  const citations = rawHits.map((h, i) => ({
+  const context = liveHits.map((h, i) => `[${i + 1}] (${askNameMap.get(h.fileId)!}) ${h.text}`).join("\n\n");
+  const synthesized = await synthesizeAnswer(question, context);
+  const answer = synthesized ?? `Based on the indexed content:\n\n${context}`;
+
+  const citations = liveHits.map((h, i) => ({
     index: i + 1,
     fileId: h.fileId,
-    filename: askNameMap.get(h.fileId) ?? h.fileId,
+    filename: askNameMap.get(h.fileId)!,
     chunkIndex: h.chunkIndex,
   }));
 
@@ -904,9 +987,13 @@ async function reconcileNodes() {
   const current = healthyNodes.length;
 
   if (current < desired) {
-    for (let i = current + 1; i <= desired; i++) {
+    const activeIds = new Set(activeNodes.map((n) => n.nodeId));
+    let needed = desired - current;
+    for (let i = 1; needed > 0; i++) {
       const nodeId = `node-${i}`;
-      if (!spawnedNodes.has(nodeId)) spawnNode(nodeId, 5000 + i);
+      if (activeIds.has(nodeId) || spawnedNodes.has(nodeId)) continue;
+      spawnNode(nodeId, 5000 + i);
+      needed -= 1;
     }
   } else if (current > desired) {
     const excess = healthyNodes.slice(desired);
