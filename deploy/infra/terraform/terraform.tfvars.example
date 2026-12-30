@@ -1,0 +1,12 @@
+my_ip_cidr           = "115.97.214.162/32"
+aws_region           = "ap-southeast-2"
+key_name             = "dbnodesfs-key"
+ssh_private_key_path = "~/Desktop/keys/dbnodesfs-key.pem"
+
+auth_secret      = "replace-with-strong-secret"
+api_token        = "replace-with-strong-token"
+mongo_uri        = "mongodb://mongo:27017/dbnodesfs"
+redis_url        = "redis://redis:6379"
+qdrant_api_key   = ""
+google_client_id = ""
+admin_email      = ""

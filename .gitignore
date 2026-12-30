@@ -17,3 +17,10 @@ __pycache__/
 .DS_Store
 .idea/
 .vscode/
+
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example
+deploy/infra/ansible/inventory.ini
