@@ -6,10 +6,10 @@ This document explains **how the whole system is designed**, **why every server 
 
 ## 1. The Big Picture
 
-DBNodesFS has **8 moving parts** (from `docker-compose.yml`):
-- **Stateless apps:** `web` (React UI), `coordinator` (Node API), `worker` (BullMQ background jobs), `embedder` (Python FastAPI AI model)
-- **Databases:** `mongo` (metadata), `redis` (job queue), `qdrant` (AI vectors)
-- **Distributed storage:** `storage-node-0`, `storage-node-1`, `storage-node-2` (stores actual file chunks on disk)
+DBNodesFS has **3 tiers**:
+- **Stateless apps (in Kubernetes on `k8s-app-1`):** `web` (React UI), `coordinator` (Node API), `worker` (BullMQ background jobs), `embedder` (Python FastAPI AI model)
+- **Managed Cloud Databases (outside AWS EC2):** **MongoDB Atlas** (metadata), **Managed Cloud Redis** (BullMQ job queue), **Qdrant Cloud** (AI vectors)
+- **Distributed storage (in Kubernetes on 3 separate EC2s):** `storage-node-0`, `storage-node-1`, `storage-node-2` (stores actual file chunks on dedicated EBS disks)
 
 When you run everything on **one** computer, a single crash destroys all 3 copies of your files.
 In this design, we spread DBNodesFS across **multiple AWS EC2 servers**, putting **each storage node on its own EC2 server** so it behaves like a real distributed file system.
@@ -30,12 +30,11 @@ flowchart TB
             Ingress
         end
 
-        subgraph APP["EC2: k8s-app-1 (t3.large Spot)"]
+        subgraph APP["EC2: k8s-app-1 (t3.medium Spot)"]
             Web["web"]
             Coord["coordinator (2 replicas)"]
             Worker["worker (KEDA autoscaled)"]
             Embed["embedder (FastAPI)"]
-            DBs["mongo + redis + qdrant"]
         end
 
         subgraph ASG["AWS Auto Scaling Group (role=storage)"]
@@ -45,11 +44,17 @@ flowchart TB
         end
     end
 
+    subgraph CLOUD_DB["Managed Cloud Services"]
+        Atlas[("MongoDB Atlas")]
+        Redis[("Managed Cloud Redis")]
+        Qdrant[("Qdrant Cloud")]
+    end
+
     Ingress --> Web
     Ingress --> Coord
-    Coord --> DBs
+    Coord --> Atlas & Redis & Qdrant
     Coord --> S1 & S2 & S3
-    Worker --> DBs & Embed & S1 & S2 & S3
+    Worker --> Atlas & Redis & Qdrant & Embed & S1 & S2 & S3
     Jenkins -->|Push images| ECR["AWS ECR"]
     Argo -->|Pull YAML| Git["GitHub GitOps Repo"]
     CP -.->|Manages| APP & ASG
@@ -67,7 +72,7 @@ Why did we choose **6 EC2s** instead of cramming everything on 1 server?
 | :--- | :--- | :--- | :--- | :--- |
 | **`ops-1`** | `t3.medium` (2 vCPU, 4 GB RAM, 40 GB disk) | On-Demand | Jenkins, Docker Buildx, Trivy, Grafana, Prometheus, Loki, Tempo, Alertmanager | **Rule #1 of DevOps:** Never run heavy CI builds or monitoring on the K8s Master. If K8s crashes, `ops-1` is still alive to send you an alert! |
 | **`k8s-master-1`** | `t3.small` (`k3s`) or `t3.medium` (`kubeadm`) | On-Demand | K8s Control Plane (`etcd`, `apiserver`, scheduler), ArgoCD, External Secrets Operator, NGINX Ingress, cert-manager | The "brain" of Kubernetes needs calm CPU and fast disk (`etcd`). Keeping it clean prevents random cluster crashes. |
-| **`k8s-app-1`** | `t3.large` (2 vCPU, 8 GB RAM, 40 GB disk) | Spot (~65% cheaper) | `coordinator`, `worker`, `embedder`, `web`, `mongo`, `redis`, `qdrant` | The Python `embedder` ML model (`BAAI/bge-small-en-v1.5`) + Mongo + Qdrant need ~4–5 GB of RAM together. |
+| **`k8s-app-1`** | `t3.medium` (2 vCPU, 4 GB RAM, 40 GB disk) | Spot (~65% cheaper) | `coordinator`, `worker`, `embedder`, `web` | Because Mongo, Redis, and Qdrant are managed cloud services, a lighter `t3.medium` comfortably fits our app pods + Python `embedder` (`BAAI/bge-small-en-v1.5`). |
 | **`k8s-storage-1`** | `t3.small` (2 vCPU, 2 GB RAM) + 20 GB EBS | Spot (inside ASG) | `storage-node-0` | Dedicated server #1 for chunk replicas. |
 | **`k8s-storage-2`** | `t3.small` (2 vCPU, 2 GB RAM) + 20 GB EBS | Spot (inside ASG) | `storage-node-1` | Dedicated server #2 for chunk replicas. |
 | **`k8s-storage-3`** | `t3.small` (2 vCPU, 2 GB RAM) + 20 GB EBS | Spot (inside ASG) | `storage-node-2` | Dedicated server #3 for chunk replicas. |
@@ -143,7 +148,8 @@ From `.env.example`:
 - `NODE_ENV=production`, `LOG_LEVEL=info`
 - `COORDINATOR_PORT=4000`, `COORDINATOR_URL=http://coordinator:4000`
 - `EMBEDDER_URL=http://embedder:8000`, `EMBEDDING_MODEL=BAAI/bge-small-en-v1.5`, `SPARSE_MODEL=Qdrant/bm25`
-- `QDRANT_URL=http://qdrant:6333`, `QDRANT_COLLECTION=chunks_current`
+- `QDRANT_COLLECTION=chunks_current`
+- `LLM_BASE_URL` & `LLM_MODEL`
 - `CHUNK_SIZE_BYTES=4194304`, `REPLICATION_FACTOR=3`
 - `NODE_HEARTBEAT_INTERVAL_MS=5000`, `NODE_HEARTBEAT_TIMEOUT_MS=15000`
 
@@ -152,9 +158,10 @@ Never committed to Git:
 - `AUTH_SECRET`
 - `API_TOKEN`
 - `GOOGLE_CLIENT_ID` & `ADMIN_EMAIL`
-- `MONGO_URI` (with username/password)
-- `REDIS_URL` (with password)
-- `QDRANT_API_KEY`
+- `MONGO_URI` (MongoDB Atlas `mongodb+srv://...`)
+- `REDIS_URL` (Managed Cloud Redis `rediss://...`)
+- `QDRANT_URL` & `QDRANT_API_KEY` (Qdrant Cloud)
+- `LLM_API_KEY`
 
 **How pods read them:**
 We install **External Secrets Operator (ESO)** inside Kubernetes. ESO uses the EC2's **IAM Role** (no hardcoded AWS keys!) to read `dbnodesfs/prod` from AWS Secrets Manager and automatically create a Kubernetes `Secret` called `dbnodesfs-secrets`. Pods load it via `envFrom`.
@@ -177,11 +184,11 @@ We lock down the system at **3 layers**:
 
 3. **Layer 3 — Kubernetes NetworkPolicies (`Calico` or `Cilium`):**
    Even inside the cluster, pods cannot talk freely:
-   - Default rule: **Deny all traffic**.
+   - Default rule: **Deny all ingress traffic** inside namespace `dbnodesfs`.
    - Allow `Ingress` -> `web` and `coordinator`.
-   - Allow `coordinator` -> `mongo`, `redis`, `qdrant`, `storage-node`.
-   - Allow `worker` -> `mongo`, `redis`, `embedder`, `qdrant`, `storage-node`.
-   - Nobody outside `coordinator` and `worker` can ever reach `mongo` or `storage-node`!
+   - Allow `coordinator` and `worker` -> `storage-node:5001` (and `worker` -> `embedder:8000`).
+   - Outbound HTTPS/TLS egress allows `coordinator` and `worker` to connect to **MongoDB Atlas**, **Managed Redis**, and **Qdrant Cloud**.
+   - Nobody outside `coordinator` and `worker` can ever reach `storage-node` or `embedder`!
 
 ---
 
@@ -192,4 +199,4 @@ We lock down the system at **3 layers**:
 | **More API traffic** | `coordinator` Deployment has an **HPA** (Horizontal Pod Autoscaler: 2 to 5 pods based on CPU). |
 | **Heavy file indexing / embedding** | `worker` Deployment uses **KEDA** to watch Redis/BullMQ queue length and automatically spin up extra worker pods. |
 | **More file storage capacity** | Increase `storage-node` StatefulSet replicas -> **Cluster Autoscaler** tells AWS ASG to launch a new storage EC2. |
-| **Disaster Recovery / Backups** | **Velero** runs every night to back up all K8s manifests + EBS snapshots (Mongo, Qdrant, Storage Nodes) into an **AWS S3 bucket**. |
+| **Disaster Recovery / Backups** | **Velero** runs every night to back up all K8s manifests + `storage-node` EBS snapshots into an **AWS S3 bucket** (while Atlas, Redis, and Qdrant Cloud manage their own backups). |

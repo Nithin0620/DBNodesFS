@@ -54,8 +54,10 @@ resource "aws_secretsmanager_secret_version" "app" {
     API_TOKEN        = var.api_token
     MONGO_URI        = var.mongo_uri
     REDIS_URL        = var.redis_url
+    QDRANT_URL       = var.qdrant_url
     QDRANT_API_KEY   = var.qdrant_api_key
     GOOGLE_CLIENT_ID = var.google_client_id
     ADMIN_EMAIL      = var.admin_email
+    LLM_API_KEY      = var.llm_api_key
   })
 }

@@ -49,5 +49,6 @@ We use the **Clean Separation** layout (6 EC2 servers total):
 
 - **1 Ops Server (`ops-1`)**: Runs **Jenkins + Monitoring (Grafana stack)** together, safely outside Kubernetes.
 - **1 K8s Master (`k8s-master-1`)**: Clean Kubernetes control plane + ArgoCD + Ingress + Secrets Operator.
-- **1 K8s App Worker (`k8s-app-1`)**: Runs `coordinator`, `worker`, `embedder`, `web`, `mongo`, `redis`, and `qdrant`.
+- **1 K8s App Worker (`k8s-app-1`)**: Runs `coordinator`, `worker`, `embedder`, and `web`.
 - **3 K8s Storage Workers (`k8s-storage-1..3` in an AWS ASG)**: Each EC2 runs **exactly 1 `storage-node` pod** with its own EBS disk.
+- **Managed Cloud Data Services (outside EC2)**: **MongoDB Atlas**, **Managed Cloud Redis**, and **Qdrant Cloud** — so database data survives `terraform destroy` and saves RAM on our EC2s!

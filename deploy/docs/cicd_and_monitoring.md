@@ -61,7 +61,7 @@ Good monitoring answers **three different questions** using three different tool
 flowchart LR
     subgraph K8S["Kubernetes Cluster"]
         Apps["coordinator / worker / embedder\n(OTel SDK + Pino Logs + /metrics)"]
-        Exporters["node_exporter + kube-state-metrics\nredis_exporter + mongodb_exporter + Qdrant /metrics"]
+        Exporters["node_exporter + kube-state-metrics\n(plus Atlas / Cloud Redis / Qdrant Cloud dashboards)"]
         OTel["OpenTelemetry Collector\n(DaemonSet / Deployment)"]
         Apps --> OTel
         Exporters --> OTel
@@ -88,9 +88,9 @@ Because DBNodesFS splits work across many services, **Distributed Tracing (OpenT
 
 1. `web` sends `POST /files?filename=notes.pdf` -> `coordinator`
 2. `coordinator` splits file into SHA-256 chunks and sends parallel `PUT /internal/chunks/:sha256` to `storage-node-0`, `storage-node-1`, `storage-node-2`
-3. `coordinator` saves manifest in `mongo` and pushes an index job to `redis` (BullMQ)
+3. `coordinator` saves manifest in **MongoDB Atlas** and pushes an index job to **Managed Cloud Redis** (BullMQ)
 4. `worker` picks up the job, extracts text, and calls `embedder` (`POST /embed`)
-5. `worker` upserts dense + sparse vectors into `qdrant`
+5. `worker` upserts dense + sparse vectors into **Qdrant Cloud**
 
 In **Grafana Tempo**, you click one upload and see a waterfall chart showing the exact milliseconds spent in every single step above—and click one button to jump straight to the matching **Loki** logs for that exact `trace_id`!
 
@@ -101,7 +101,7 @@ In **Grafana Tempo**, you click one upload and see a waterfall chart showing the
 ### 4 Dashboards to Build in Grafana
 1. **Cluster & EC2 Health:** CPU, RAM, Network, and **Disk Space per EC2** (especially `/data` on `k8s-storage-1..3`).
 2. **DBNodesFS Storage Health:** Count of `healthy` / `draining` / `down` nodes, chunk PUT/GET latency, failed chunk writes, repair job count.
-3. **AI Indexing Pipeline:** BullMQ waiting/active/failed jobs (`redis_exporter`), `embedder` inference latency, Qdrant total vectors & search latency (`qdrant:6333/metrics`).
+3. **AI Indexing Pipeline:** BullMQ waiting/active/failed jobs (exposed from `worker`), `embedder` inference latency, and outbound Atlas / Cloud Redis / Qdrant Cloud latency from OTel traces.
 4. **API & Errors (RED Metrics):** Requests per second, Error rate (4xx/5xx), and p95 Duration on `coordinator`.
 
 ### 6 Essential Alertmanager Rules (Send to Discord / Slack)

@@ -44,7 +44,7 @@ Set up your AWS account safely and prepare the Git structure.
 ### Goal
 Create all AWS resources automatically with code—no clicking around in the AWS Console!
 
-### What You Build (`infra/terraform/`)
+### What You Build (`deploy/infra/terraform/`)
 - **Networking:** 1 VPC (`10.0.0.0/16`), subnets, Internet Gateway, route tables.
 - **Firewalls (Security Groups):**
   - `sg-ops` (SSH/Jenkins/Grafana from your IP; OTel/Prometheus scrape ports from VPC)
@@ -54,11 +54,11 @@ Create all AWS resources automatically with code—no clicking around in the AWS
   - `ops-role`: push to ECR, read Secrets Manager/SSM.
   - `k8s-node-role`: pull from ECR, manage EBS volumes (EBS CSI), read Secrets Manager (ESO), scale ASG (Cluster Autoscaler).
 - **AWS ECR Repositories (5 repos):** `dbnodesfs/coordinator`, `dbnodesfs/worker`, `dbnodesfs/storage-node`, `dbnodesfs/embedder`, `dbnodesfs/web`.
-- **AWS Secrets Manager:** Create secret `dbnodesfs/prod` with `AUTH_SECRET`, `API_TOKEN`, `MONGO_URI`, `REDIS_URL`, `QDRANT_API_KEY`, `GOOGLE_CLIENT_ID`, `ADMIN_EMAIL`.
+- **AWS Secrets Manager:** Create secret `dbnodesfs/prod` with `AUTH_SECRET`, `API_TOKEN`, `MONGO_URI` (Atlas), `REDIS_URL` (Managed Redis), `QDRANT_URL` & `QDRANT_API_KEY` (Qdrant Cloud), `GOOGLE_CLIENT_ID`, `ADMIN_EMAIL`.
 - **EC2 Compute:**
   - `ops-1` (`t3.medium`)
-  - `k8s-master-1` (`t3.small` for `k3s` or `t3.medium` for `kubeadm`)
-  - `k8s-app-1` (`t3.large` Spot)
+  - `k8s-master-1` (`t3.medium` for `kubeadm`)
+  - `k8s-app-1` (`t3.medium` Spot)
   - **Launch Template + Auto Scaling Group** (`min=3, desired=3, max=6`) for `k8s-storage-1..3` (`t3.small` Spot) with `user_data` ready to auto-join the cluster.
 - **Output:** Terraform automatically generates an `inventory.ini` file with all EC2 IP addresses for Ansible.
 
@@ -73,7 +73,7 @@ Create all AWS resources automatically with code—no clicking around in the AWS
 ### Goal
 Turn blank Ubuntu EC2 servers into a working multi-node Kubernetes cluster + an Ops server with one Ansible command.
 
-### What You Build (`infra/ansible/`)
+### What You Build (`deploy/infra/ansible/`)
 1. **`common.yml` (all EC2s):** Update OS, set timezone, enable UFW firewall, install `node_exporter` (for Prometheus hardware monitoring), disable swap (if using `kubeadm`).
 2. **`k8s-master.yml` (`k8s-master-1`):**
    - Install `k3s` server (or `kubeadm init` + Calico CNI).
@@ -126,8 +126,8 @@ Using **Kustomize** (`base/` + `overlays/prod/`):
 - **Namespace:** `dbnodesfs`
 - **`ConfigMap`:** Non-secret env vars (`CHUNK_SIZE_BYTES`, `REPLICATION_FACTOR`, `EMBEDDING_MODEL`, etc.).
 - **`ExternalSecret`:** Pulls `dbnodesfs/prod` from AWS Secrets Manager -> creates K8s `Secret` `dbnodesfs-secrets`.
-- **Databases (`StatefulSets` pinned to `role=app` with EBS PVCs):**
-  - `mongo` (`:27017`), `redis` (`:6379`), `qdrant` (`:6333`).
+- **Managed Databases (External — no K8s StatefulSets needed!):**
+  - `coordinator` and `worker` connect to **MongoDB Atlas**, **Managed Cloud Redis**, and **Qdrant Cloud** via `dbnodesfs-secrets` (remember to allow `k8s-app-1`'s IP in MongoDB Atlas Network Access).
 - **Storage Nodes (`StatefulSet`, `replicas: 3`, Headless Service `storage-node`):**
   - `nodeSelector: role=storage`
   - `podAntiAffinity` by hostname (guarantees **1 pod per storage EC2**)
@@ -175,12 +175,12 @@ Make sure attackers cannot reach your databases or storage nodes even if one web
 ### Steps
 1. Apply Kubernetes **NetworkPolicies** (Calico/Cilium):
    - Default deny all ingress traffic in namespace `dbnodesfs`.
-   - Explicitly allow only the exact paths needed (e.g., `coordinator` -> `storage-node:5001`, `mongo:27017`, `redis:6379`, `qdrant:6333`).
+   - Explicitly allow only the exact paths needed (`Ingress` -> `web`/`coordinator`; `coordinator` & `worker` -> `storage-node:5001`; `worker` -> `embedder:8000`).
 2. Run containers as **non-root users** where possible and drop unused Linux capabilities.
 3. Verify zero `.env` files exist on any EC2 server and no static AWS access keys exist in Jenkins or K8s.
 
 ### Done When
-- Running a temporary test pod inside K8s and trying `curl http://mongo:27017` or `http://storage-node-0...:5001` gets **blocked** by NetworkPolicy, while `coordinator` still works normally.
+- Running a temporary test pod inside K8s and trying `curl http://storage-node-0.storage-node:5001/health` or `http://embedder:8000/health` gets **blocked** by NetworkPolicy, while `coordinator` and `worker` still work normally.
 
 ---
 
@@ -198,7 +198,7 @@ See the health of every EC2 server, container, database, and file upload in one 
    - **Grafana** (beautiful UI combining all three!)
 2. **Inside Kubernetes (`monitoring` namespace):**
    - **OpenTelemetry Collector** (ships K8s metrics, container Pino JSON logs, and app OTLP traces to `ops-1`).
-   - **Exporters:** `kube-state-metrics`, `redis_exporter` (BullMQ queue depth), `mongodb_exporter`, and Qdrant's built-in `/metrics`.
+   - **Exporters:** `kube-state-metrics` + `node_exporter` on all EC2s (Atlas, Managed Redis, and Qdrant Cloud provide their own built-in dashboards, while `coordinator`/`worker` expose BullMQ queue & DB latency metrics via OTel/Prometheus).
 3. **App Instrumentation (small code additions):**
    - Node (`coordinator`, `worker`): `@opentelemetry/sdk-node` + `prom-client` (`/metrics`).
    - Python (`embedder`): `opentelemetry-instrumentation-fastapi` + `prometheus-fastapi-instrumentator`.

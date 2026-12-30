@@ -24,17 +24,17 @@ variable "my_ip_cidr" {
 
 variable "ops_instance_type" {
   type    = string
-  default = "t3.medium"
+  default = "c7i-flex.large"
 }
 
 variable "master_instance_type" {
   type    = string
-  default = "t3.medium"
+  default = "c7i-flex.large"
 }
 
 variable "app_instance_type" {
   type    = string
-  default = "t3.large"
+  default = "m7i-flex.large"
 }
 
 variable "storage_instance_type" {
@@ -59,7 +59,7 @@ variable "storage_max_size" {
 
 variable "use_spot_workers" {
   type    = bool
-  default = true
+  default = false
 }
 
 variable "auth_secret" {
@@ -86,6 +86,12 @@ variable "redis_url" {
   default   = "redis://redis:6379"
 }
 
+variable "qdrant_url" {
+  type      = string
+  sensitive = true
+  default   = ""
+}
+
 variable "qdrant_api_key" {
   type      = string
   sensitive = true
@@ -99,6 +105,12 @@ variable "google_client_id" {
 }
 
 variable "admin_email" {
+  type      = string
+  sensitive = true
+  default   = ""
+}
+
+variable "llm_api_key" {
   type      = string
   sensitive = true
   default   = ""

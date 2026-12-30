@@ -25,7 +25,7 @@ Never log into a live server to edit code or overwrite a `:latest` Docker image.
 
 ### Deployment vs. StatefulSet (Kubernetes)
 - **Deployment:** For *stateless* apps (`coordinator`, `worker`, `web`, `embedder`). Pods are interchangeable—if one dies, K8s makes a random new name like `coordinator-7d8f9b-x2k9p`.
-- **StatefulSet:** For *stateful* apps that care about identity and disk (`storage-node`, `mongo`, `redis`, `qdrant`). Pods get predictable names (`storage-node-0`, `storage-node-1`, `storage-node-2`) and keep their own dedicated EBS hard drives even if restarted on another EC2.
+- **StatefulSet:** For *stateful* apps that care about identity and disk (`storage-node`). Pods get predictable names (`storage-node-0`, `storage-node-1`, `storage-node-2`) and keep their own dedicated EBS hard drives even if restarted on another EC2. *(MongoDB Atlas, Cloud Redis, and Qdrant Cloud are managed externally so they don't need K8s StatefulSets.)*
 
 ### Pod Anti-Affinity & Node Selector
 - **`nodeSelector`:** "Put this pod ONLY on servers with sticker `role=storage`."
@@ -43,7 +43,7 @@ Normal Kubernetes HPA scales pods on CPU/RAM. That's bad for background workers 
 A bridge between **AWS Secrets Manager** and Kubernetes. You never put secrets in Git and never SSH `.env` files onto servers. ESO reads AWS Secrets Manager using the EC2's IAM Role and creates K8s `Secret` objects automatically.
 
 ### Zero-Trust Networking (NetworkPolicies)
-By default in Kubernetes, *every pod can talk to every other pod*. A **NetworkPolicy** acts like a firewall between pods: we block everything by default and explicitly allow only required paths (for example, `web` can never talk directly to `mongo` or `storage-node`).
+By default in Kubernetes, *every pod can talk to every other pod*. A **NetworkPolicy** acts like a firewall between pods: we block everything by default and explicitly allow only required paths (for example, `web` can never talk directly to `storage-node` or `embedder`).
 
 ### Observability (OpenTelemetry + MELT)
 - **Metrics** (Prometheus): Numbers (CPU %, disk %, request count, queue size).
