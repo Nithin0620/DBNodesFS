@@ -43,7 +43,9 @@
           FROM jenkins/jenkins:lts-jdk21
           USER root
           RUN apt-get update && apt-get install -y --no-install-recommends \
-              ca-certificates curl gnupg jq unzip docker.io git \
+              ca-certificates curl gnupg jq unzip git \
+              && curl -fsSL https://download.docker.com/linux/static/stable/x86_64/docker-27.5.1.tgz \
+                 | tar -xz --strip-components=1 -C /usr/local/bin docker/docker \
               && curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
               && apt-get install -y nodejs \
               && corepack enable \
@@ -86,16 +88,14 @@
       args:
         chdir: /opt/jenkins
 
-    - name: Wait for Jenkins initial admin password
+    - name: Check for Jenkins initial admin password
       command: docker exec jenkins cat /var/jenkins_home/secrets/initialAdminPassword
       register: jenkins_pass
-      retries: 20
-      delay: 6
-      until: jenkins_pass.rc == 0
+      failed_when: false
       changed_when: false
 
     - name: Show Jenkins URL and initial admin password
       debug:
         msg:
           - "Jenkins URL: http://{{ ansible_host }}:8080"
-          - "Initial Admin Password: {{ jenkins_pass.stdout }}"
+          - "Initial Admin Password: {{ jenkins_pass.stdout if jenkins_pass.rc == 0 else 'Already configured via setup wizard' }}"

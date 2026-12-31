@@ -29,7 +29,7 @@ services:
     volumes: [qdrant-data:/qdrant/storage]
 
   storage-node-1:
-    build: { context: ., dockerfile: Dockerfile.node, args: { APP: storage-node } }
+    build: { context: ., dockerfile: deploy/docker/Dockerfile.node, args: { APP: storage-node } }
     environment:
       <<: *app-env
       APP: storage-node
@@ -41,7 +41,7 @@ services:
     volumes: [node1-data:/data]
 
   storage-node-2:
-    build: { context: ., dockerfile: Dockerfile.node, args: { APP: storage-node } }
+    build: { context: ., dockerfile: deploy/docker/Dockerfile.node, args: { APP: storage-node } }
     environment:
       <<: *app-env
       APP: storage-node
@@ -53,7 +53,7 @@ services:
     volumes: [node2-data:/data]
 
   storage-node-3:
-    build: { context: ., dockerfile: Dockerfile.node, args: { APP: storage-node } }
+    build: { context: ., dockerfile: deploy/docker/Dockerfile.node, args: { APP: storage-node } }
     environment:
       <<: *app-env
       APP: storage-node
@@ -65,7 +65,7 @@ services:
     volumes: [node3-data:/data]
 
   coordinator:
-    build: { context: ., dockerfile: Dockerfile.node, args: { APP: coordinator } }
+    build: { context: ., dockerfile: deploy/docker/Dockerfile.node, args: { APP: coordinator } }
     environment:
       <<: *app-env
       APP: coordinator
@@ -77,20 +77,20 @@ services:
     depends_on: [mongo, redis]
 
   worker:
-    build: { context: ., dockerfile: Dockerfile.node, args: { APP: worker } }
+    build: { context: ., dockerfile: deploy/docker/Dockerfile.node, args: { APP: worker } }
     environment:
       <<: *app-env
       APP: worker
     depends_on: [mongo, redis, qdrant, embedder]
 
   embedder:
-    build: ./apps/embedder
+    build: { context: ., dockerfile: deploy/docker/Dockerfile.embedder }
     environment:
       EMBEDDING_MODEL: BAAI/bge-small-en-v1.5
       SPARSE_MODEL: Qdrant/bm25
 
   web:
-    build: { context: ., dockerfile: Dockerfile.web }
+    build: { context: ., dockerfile: deploy/docker/Dockerfile.web }
     ports: ["5173:80"]
     depends_on: [coordinator]
 

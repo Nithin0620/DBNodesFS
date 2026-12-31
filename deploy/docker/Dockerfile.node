@@ -1,14 +1,15 @@
 FROM node:22-alpine AS build
 
+ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 RUN corepack enable
 WORKDIR /app
 
-COPY package.json pnpm-workspace.yaml tsconfig.base.json ./
+COPY package.json pnpm-workspace.yaml pnpm-lock.yaml tsconfig.base.json ./
 COPY packages ./packages
 COPY apps ./apps
 
 ARG APP
-RUN pnpm install --no-frozen-lockfile \
+RUN pnpm install --frozen-lockfile \
   && pnpm --filter @dbnodesfs/shared build \
   && pnpm --filter @dbnodesfs/${APP} build
 
