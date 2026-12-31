@@ -105,9 +105,11 @@ export interface SearchHit {
 }
 
 export interface Citation {
+  index?: number;
   fileId: string;
   filename: string;
   chunkIndex: number;
+  text?: string;
 }
 
 export interface IndexJobData {
@@ -169,6 +171,22 @@ export const searchRequestSchema = z.object({
 
 export const askRequestSchema = searchRequestSchema.extend({
   question: z.string().min(1).max(4000),
+});
+
+export const chatSessionCreateSchema = z.object({
+  title: z.string().trim().min(1).max(120).optional(),
+  fileIds: z.array(z.string().min(1)).max(200).optional(),
+});
+
+export const chatSessionUpdateSchema = z.object({
+  title: z.string().trim().min(1).max(120).optional(),
+  fileIds: z.array(z.string().min(1)).max(200).optional(),
+});
+
+export const chatMessageCreateSchema = z.object({
+  content: z.string().trim().min(1).max(4000),
+  topK: z.number().int().min(1).max(50).optional(),
+  fileIds: z.array(z.string().min(1)).max(200).optional(),
 });
 
 export const googleAuthSchema = z.object({

@@ -56,6 +56,33 @@ export interface Citation {
   fileId: string;
   filename: string;
   chunkIndex: number;
+  text?: string;
+}
+
+export interface ChatMessage {
+  _id: string;
+  role: "user" | "assistant";
+  content: string;
+  citations: Citation[];
+  createdAt: string;
+}
+
+export interface ChatSessionSummary {
+  _id: string;
+  title: string;
+  fileIds: string[];
+  messageCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ChatSession {
+  _id: string;
+  title: string;
+  fileIds: string[];
+  messages: ChatMessage[];
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface PlanInfo {
@@ -203,6 +230,104 @@ export async function getFileLocations(fileId: string): Promise<FileLocationResp
 
 export async function deleteFile(fileId: string): Promise<void> {
   await api(`/files/${encodeURIComponent(fileId)}`, "DELETE");
+}
+
+export async function listChatSessions(): Promise<{ sessions: ChatSessionSummary[] }> {
+  return api<{ sessions: ChatSessionSummary[] }>("/chat/sessions");
+}
+
+export async function createChatSession(body?: {
+  title?: string;
+  fileIds?: string[];
+}): Promise<{ session: ChatSession }> {
+  return api<{ session: ChatSession }>("/chat/sessions", "POST", body ?? {});
+}
+
+export async function getChatSession(id: string): Promise<{ session: ChatSession }> {
+  return api<{ session: ChatSession }>(`/chat/sessions/${encodeURIComponent(id)}`);
+}
+
+export async function updateChatSession(
+  id: string,
+  body: { title?: string; fileIds?: string[] },
+): Promise<{ session: ChatSession }> {
+  return api<{ session: ChatSession }>(`/chat/sessions/${encodeURIComponent(id)}`, "PATCH", body);
+}
+
+export async function deleteChatSession(id: string): Promise<void> {
+  await api(`/chat/sessions/${encodeURIComponent(id)}`, "DELETE");
+}
+
+export async function streamChatMessage(
+  id: string,
+  body: { content: string; fileIds?: string[]; topK?: number },
+  handlers: {
+    onDelta: (text: string) => void;
+    onCitations?: (citations: Citation[]) => void;
+  },
+): Promise<{ session: ChatSession; userMessage: ChatMessage; assistantMessage: ChatMessage }> {
+  const headers: Record<string, string> = {
+    "content-type": "application/json",
+    accept: "text/event-stream",
+  };
+  const token = getStoredToken();
+  if (token) headers.authorization = `Bearer ${token}`;
+
+  const res = await fetch(`${API_BASE}/chat/sessions/${encodeURIComponent(id)}/messages?stream=1`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(body),
+  });
+
+  if (res.status === 401) {
+    clearStoredAuth();
+    unauthorizedHandler?.();
+  }
+  if (!res.ok) {
+    const payload = await res.json().catch(() => null);
+    throw new Error(payload?.error?.message ?? res.statusText);
+  }
+  if (!res.body) {
+    throw new Error("Streaming response unavailable");
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder("utf-8");
+  let buffer = "";
+  let donePayload: { session: ChatSession; userMessage: ChatMessage; assistantMessage: ChatMessage } | null = null;
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+    const frames = buffer.split("\n\n");
+    buffer = frames.pop() ?? "";
+
+    for (const frame of frames) {
+      let eventName = "message";
+      const dataLines: string[] = [];
+      for (const line of frame.split("\n")) {
+        if (line.startsWith("event:")) eventName = line.slice(6).trim();
+        else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+      }
+      if (dataLines.length === 0) continue;
+      const parsed = JSON.parse(dataLines.join("\n"));
+      if (eventName === "citations") {
+        handlers.onCitations?.((parsed as { citations: Citation[] }).citations);
+      } else if (eventName === "delta") {
+        handlers.onDelta((parsed as { text: string }).text);
+      } else if (eventName === "error") {
+        throw new Error((parsed as { message?: string }).message ?? "Streaming failed");
+      } else if (eventName === "done") {
+        donePayload = parsed as { session: ChatSession; userMessage: ChatMessage; assistantMessage: ChatMessage };
+      }
+    }
+  }
+
+  if (!donePayload) {
+    throw new Error("Stream ended unexpectedly");
+  }
+  return donePayload;
 }
 
 export async function getBillingSummary(): Promise<BillingSummary> {

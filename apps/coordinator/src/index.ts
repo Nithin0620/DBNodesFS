@@ -16,6 +16,9 @@ import {
   adminSubscriptionUpdateSchema,
   askRequestSchema,
   billingSelectSchema,
+  chatMessageCreateSchema,
+  chatSessionCreateSchema,
+  chatSessionUpdateSchema,
   googleAuthSchema,
   heartbeatSchema,
   nodeStatusUpdateSchema,
@@ -31,7 +34,7 @@ import {
 } from "@dbnodesfs/shared";
 import { createHttpLogger, createLogger } from "@dbnodesfs/shared/logger";
 import { isAdminEmail, signToken, verifyGoogleIdToken, verifyToken, type TokenPayload } from "./auth.js";
-import { File, PaymentEvent, Settings, StorageNode, Subscription, UsageLedger, User } from "./models.js";
+import { ChatSession, File, PaymentEvent, Settings, StorageNode, Subscription, UsageLedger, User } from "./models.js";
 import { chooseNodes } from "./placement.js";
 
 const log = createLogger("coordinator");
@@ -1111,40 +1114,45 @@ app.delete("/files/:id", async (req, res) => {
   res.json({ file });
 });
 
-app.post("/search", async (req, res) => {
-  const parsed = searchRequestSchema.safeParse(req.body);
-  if (!parsed.success) {
-    return res.status(400).json({ error: { code: "INVALID_INPUT", message: parsed.error.message } });
-  }
-  const { query, topK = DEFAULT_TOP_K, fileIds } = parsed.data;
-  const workspaceId = req.user!.role === "admin" ? parsed.data.workspaceId : req.user!.workspaceId;
-  const sub = await getOrCreateSubscription(req.user!.userId, workspaceId);
+async function checkAndRecordAiQuery(user: TokenPayload, workspaceId: string): Promise<string | null> {
+  const sub = await getOrCreateSubscription(user.userId, workspaceId);
   const usage = await getOrCreateUsage(workspaceId);
   const plan = PLANS[(sub.planId as PlanId) in PLANS ? (sub.planId as PlanId) : "free"];
-  if (sub.billingMode === "plan" && req.user!.role !== "admin" && usage.aiQueries >= plan.aiQueriesLimit) {
-    return res.status(403).json({ error: { code: "QUOTA_EXCEEDED", message: "AI query quota exceeded" } });
+  if (sub.billingMode === "plan" && user.role !== "admin" && usage.aiQueries >= plan.aiQueriesLimit) {
+    return "AI query quota exceeded";
   }
   await UsageLedger.findOneAndUpdate(
     { workspaceId, month: currentMonth() },
     { $inc: { aiQueries: 1 } },
     { upsert: true },
   );
+  return null;
+}
 
+async function retrieveChunks(
+  query: string,
+  workspaceId: string,
+  topK: number,
+  fileIds?: string[],
+): Promise<
+  | { ok: true; hits: { fileId: string; filename: string; chunkIndex: number; text: string; score: number }[] }
+  | { ok: false; status: number; code: string; message: string }
+> {
   const [denseRes, sparseRes] = await Promise.all([
     fetch(`${EMBEDDER_URL}/embed/dense`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ texts: [query] }),
-    }),
+    }).catch(() => null),
     fetch(`${EMBEDDER_URL}/embed/sparse`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ texts: [query] }),
-    }),
+    }).catch(() => null),
   ]);
 
-  if (!denseRes.ok || !sparseRes.ok) {
-    return res.status(502).json({ error: { code: "EMBEDDER_ERROR", message: "embedder unavailable" } });
+  if (!denseRes?.ok || !sparseRes?.ok) {
+    return { ok: false, status: 502, code: "EMBEDDER_ERROR", message: "embedder unavailable" };
   }
 
   const { vectors: denseVectors } = (await denseRes.json()) as { vectors: number[][] };
@@ -1186,10 +1194,36 @@ app.post("/search", async (req, res) => {
     .filter((h) => nameMap.has(h.fileId))
     .map((h) => ({ ...h, filename: nameMap.get(h.fileId)! }));
 
-  res.json({ hits });
+  return { ok: true, hits };
+}
+
+app.post("/search", async (req, res, next) => {
+  try {
+    const parsed = searchRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: { code: "INVALID_INPUT", message: parsed.error.message } });
+    }
+    const { query, topK = DEFAULT_TOP_K, fileIds } = parsed.data;
+    const workspaceId = req.user!.role === "admin" ? parsed.data.workspaceId : req.user!.workspaceId;
+    const quotaError = await checkAndRecordAiQuery(req.user!, workspaceId);
+    if (quotaError) {
+      return res.status(403).json({ error: { code: "QUOTA_EXCEEDED", message: quotaError } });
+    }
+    const retrieved = await retrieveChunks(query, workspaceId, topK, fileIds);
+    if (!retrieved.ok) {
+      return res.status(retrieved.status).json({ error: { code: retrieved.code, message: retrieved.message } });
+    }
+    res.json({ hits: retrieved.hits });
+  } catch (err) {
+    next(err);
+  }
 });
 
-async function synthesizeAnswer(question: string, context: string): Promise<string | null> {
+async function synthesizeAnswer(
+  question: string,
+  context: string,
+  history: { role: "user" | "assistant"; content: string }[] = [],
+): Promise<string | null> {
   if (!LLM_API_KEY) return null;
   const res = await fetch(`${LLM_BASE_URL}/chat/completions`, {
     method: "POST",
@@ -1202,8 +1236,10 @@ async function synthesizeAnswer(question: string, context: string): Promise<stri
       messages: [
         {
           role: "system",
-          content: "Answer the question using only the provided snippets. Cite snippet numbers like [1], [2].",
+          content:
+            "Answer the question using only the provided snippets and prior conversation turns. Cite snippet numbers like [1], [2].",
         },
+        ...history,
         { role: "user", content: `Question: ${question}\n\nSnippets:\n${context}` },
       ],
     }),
@@ -1215,97 +1251,347 @@ async function synthesizeAnswer(question: string, context: string): Promise<stri
   return data?.choices?.[0]?.message?.content?.trim() || null;
 }
 
-app.post("/ask", async (req, res) => {
-  const parsed = askRequestSchema.safeParse(req.body);
-  if (!parsed.success) {
-    return res.status(400).json({ error: { code: "INVALID_INPUT", message: parsed.error.message } });
-  }
-  const { question, topK = DEFAULT_TOP_K, fileIds } = parsed.data;
-  const workspaceId = req.user!.role === "admin" ? parsed.data.workspaceId : req.user!.workspaceId;
-  const sub = await getOrCreateSubscription(req.user!.userId, workspaceId);
-  const usage = await getOrCreateUsage(workspaceId);
-  const plan = PLANS[(sub.planId as PlanId) in PLANS ? (sub.planId as PlanId) : "free"];
-  if (sub.billingMode === "plan" && req.user!.role !== "admin" && usage.aiQueries >= plan.aiQueriesLimit) {
-    return res.status(403).json({ error: { code: "QUOTA_EXCEEDED", message: "AI query quota exceeded" } });
-  }
-  await UsageLedger.findOneAndUpdate(
-    { workspaceId, month: currentMonth() },
-    { $inc: { aiQueries: 1 } },
-    { upsert: true },
-  );
-
-  const [denseRes, sparseRes] = await Promise.all([
-    fetch(`${EMBEDDER_URL}/embed/dense`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ texts: [question] }),
+async function synthesizeAnswerStream(
+  question: string,
+  context: string,
+  history: { role: "user" | "assistant"; content: string }[],
+  onDelta: (text: string) => void,
+): Promise<string | null> {
+  if (!LLM_API_KEY) return null;
+  const res = await fetch(`${LLM_BASE_URL}/chat/completions`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      authorization: `Bearer ${LLM_API_KEY}`,
+    },
+    body: JSON.stringify({
+      model: LLM_MODEL,
+      stream: true,
+      messages: [
+        {
+          role: "system",
+          content:
+            "Answer the question using only the provided snippets and prior conversation turns. Cite snippet numbers like [1], [2].",
+        },
+        ...history,
+        { role: "user", content: `Question: ${question}\n\nSnippets:\n${context}` },
+      ],
     }),
-    fetch(`${EMBEDDER_URL}/embed/sparse`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ texts: [question] }),
-    }),
-  ]);
+  }).catch(() => null);
+  if (!res?.ok || !res.body) return null;
 
-  if (!denseRes.ok || !sparseRes.ok) {
-    return res.status(502).json({ error: { code: "EMBEDDER_ERROR", message: "embedder unavailable" } });
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder("utf-8");
+  let buffer = "";
+  let full = "";
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split("\n");
+    buffer = lines.pop() ?? "";
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line.startsWith("data:")) continue;
+      const payload = line.slice(5).trim();
+      if (!payload || payload === "[DONE]") continue;
+      try {
+        const parsed = JSON.parse(payload) as {
+          choices?: { delta?: { content?: string } }[];
+        };
+        const delta = parsed.choices?.[0]?.delta?.content;
+        if (delta) {
+          full += delta;
+          onDelta(delta);
+        }
+      } catch {
+      }
+    }
   }
+  return full.trim() || null;
+}
 
-  const { vectors: denseVectors } = (await denseRes.json()) as { vectors: number[][] };
-  const { vectors: sparseVectors } = (await sparseRes.json()) as {
-    vectors: { indices: number[]; values: number[] }[];
-  };
-  const denseVec = denseVectors[0]!;
-  const sparseVec = sparseVectors[0]!;
+function writeSse(res: express.Response, event: string, data: unknown) {
+  res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+}
 
-  const filter: Record<string, unknown> = {
-    must: [{ key: "workspaceId", match: { value: workspaceId } }],
-  };
-  if (fileIds && fileIds.length > 0) {
-    (filter.must as unknown[]).push({ key: "fileId", match: { any: fileIds } });
+function deriveChatTitle(content: string): string {
+  const clean = content.replace(/\s+/g, " ").trim();
+  if (clean.length <= 56) return clean || "New chat";
+  const cut = clean.slice(0, 56);
+  const space = cut.lastIndexOf(" ");
+  return `${(space > 24 ? cut.slice(0, space) : cut).trim()}...`;
+}
+
+app.post("/ask", async (req, res, next) => {
+  try {
+    const parsed = askRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: { code: "INVALID_INPUT", message: parsed.error.message } });
+    }
+    const { question, topK = DEFAULT_TOP_K, fileIds } = parsed.data;
+    const workspaceId = req.user!.role === "admin" ? parsed.data.workspaceId : req.user!.workspaceId;
+    const quotaError = await checkAndRecordAiQuery(req.user!, workspaceId);
+    if (quotaError) {
+      return res.status(403).json({ error: { code: "QUOTA_EXCEEDED", message: quotaError } });
+    }
+    const retrieved = await retrieveChunks(question, workspaceId, topK, fileIds);
+    if (!retrieved.ok) {
+      return res.status(retrieved.status).json({ error: { code: retrieved.code, message: retrieved.message } });
+    }
+    if (retrieved.hits.length === 0) {
+      return res.json({ answer: "No relevant content found.", citations: [] });
+    }
+
+    const context = retrieved.hits.map((h, i) => `[${i + 1}] (${h.filename}) ${h.text}`).join("\n\n");
+    const synthesized = await synthesizeAnswer(question, context);
+    const answer = synthesized ?? `Based on the indexed content:\n\n${context}`;
+
+    const citations = retrieved.hits.map((h, i) => ({
+      index: i + 1,
+      fileId: h.fileId,
+      filename: h.filename,
+      chunkIndex: h.chunkIndex,
+      text: h.text,
+    }));
+
+    res.json({ answer, citations });
+  } catch (err) {
+    next(err);
   }
+});
 
-  const result = await qdrant.query(COLLECTION, {
-    prefetch: [
-      { query: { indices: sparseVec.indices, values: sparseVec.values }, using: "sparse", limit: topK * 3, filter },
-      { query: denseVec, using: "dense", limit: topK * 3, filter },
-    ],
-    query: { rrf: {} },
-    limit: topK,
-    with_payload: true,
-  });
-
-  if (result.points.length === 0) {
-    return res.json({ answer: "No relevant content found.", citations: [] });
+app.get("/chat/sessions", async (req, res, next) => {
+  try {
+    const docs = await ChatSession.find(
+      { userId: req.user!.userId, workspaceId: req.user!.workspaceId },
+      "title fileIds createdAt updatedAt messages._id",
+    )
+      .sort({ updatedAt: -1 })
+      .lean();
+    const sessions = docs.map((s) => ({
+      _id: String(s._id),
+      title: s.title,
+      fileIds: s.fileIds ?? [],
+      messageCount: s.messages?.length ?? 0,
+      createdAt: s.createdAt,
+      updatedAt: s.updatedAt,
+    }));
+    res.json({ sessions });
+  } catch (err) {
+    next(err);
   }
+});
 
-  const rawHits = result.points.map((pt) => ({
-    fileId: pt.payload?.["fileId"] as string,
-    chunkIndex: pt.payload?.["chunkIndex"] as number,
-    text: pt.payload?.["text"] as string,
-  }));
-
-  const askFileIds = [...new Set(rawHits.map((h) => h.fileId))];
-  const askFileDocs = await File.find({ _id: { $in: askFileIds }, status: "committed" }, "filename").lean();
-  const askNameMap = new Map(askFileDocs.map((f) => [String(f._id), f.filename as string]));
-  const liveHits = rawHits.filter((h) => askNameMap.has(h.fileId));
-
-  if (liveHits.length === 0) {
-    return res.json({ answer: "No relevant content found.", citations: [] });
+app.post("/chat/sessions", async (req, res, next) => {
+  try {
+    const parsed = chatSessionCreateSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return res.status(400).json({ error: { code: "INVALID_INPUT", message: parsed.error.message } });
+    }
+    const session = await ChatSession.create({
+      userId: req.user!.userId,
+      workspaceId: req.user!.workspaceId,
+      title: parsed.data.title ?? "New chat",
+      fileIds: parsed.data.fileIds ?? [],
+    });
+    res.status(201).json({ session });
+  } catch (err) {
+    next(err);
   }
+});
 
-  const context = liveHits.map((h, i) => `[${i + 1}] (${askNameMap.get(h.fileId)!}) ${h.text}`).join("\n\n");
-  const synthesized = await synthesizeAnswer(question, context);
-  const answer = synthesized ?? `Based on the indexed content:\n\n${context}`;
+app.get("/chat/sessions/:id", async (req, res, next) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(404).json({ error: { code: "NOT_FOUND", message: "session not found" } });
+    }
+    const session = await ChatSession.findOne({
+      _id: req.params.id,
+      userId: req.user!.userId,
+      workspaceId: req.user!.workspaceId,
+    });
+    if (!session) {
+      return res.status(404).json({ error: { code: "NOT_FOUND", message: "session not found" } });
+    }
+    res.json({ session });
+  } catch (err) {
+    next(err);
+  }
+});
 
-  const citations = liveHits.map((h, i) => ({
-    index: i + 1,
-    fileId: h.fileId,
-    filename: askNameMap.get(h.fileId)!,
-    chunkIndex: h.chunkIndex,
-  }));
+app.patch("/chat/sessions/:id", async (req, res, next) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(404).json({ error: { code: "NOT_FOUND", message: "session not found" } });
+    }
+    const parsed = chatSessionUpdateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: { code: "INVALID_INPUT", message: parsed.error.message } });
+    }
+    const update: Record<string, unknown> = { updatedAt: new Date() };
+    if (parsed.data.title !== undefined) update.title = parsed.data.title;
+    if (parsed.data.fileIds !== undefined) update.fileIds = parsed.data.fileIds;
+    const session = await ChatSession.findOneAndUpdate(
+      { _id: req.params.id, userId: req.user!.userId, workspaceId: req.user!.workspaceId },
+      { $set: update },
+      { new: true },
+    );
+    if (!session) {
+      return res.status(404).json({ error: { code: "NOT_FOUND", message: "session not found" } });
+    }
+    res.json({ session });
+  } catch (err) {
+    next(err);
+  }
+});
 
-  res.json({ answer, citations });
+app.delete("/chat/sessions/:id", async (req, res, next) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(404).json({ error: { code: "NOT_FOUND", message: "session not found" } });
+    }
+    const deleted = await ChatSession.findOneAndDelete({
+      _id: req.params.id,
+      userId: req.user!.userId,
+      workspaceId: req.user!.workspaceId,
+    });
+    if (!deleted) {
+      return res.status(404).json({ error: { code: "NOT_FOUND", message: "session not found" } });
+    }
+    res.json({ deleted: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post("/chat/sessions/:id/messages", async (req, res, next) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(404).json({ error: { code: "NOT_FOUND", message: "session not found" } });
+    }
+    const parsed = chatMessageCreateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: { code: "INVALID_INPUT", message: parsed.error.message } });
+    }
+    const session = await ChatSession.findOne({
+      _id: req.params.id,
+      userId: req.user!.userId,
+      workspaceId: req.user!.workspaceId,
+    });
+    if (!session) {
+      return res.status(404).json({ error: { code: "NOT_FOUND", message: "session not found" } });
+    }
+
+    const quotaError = await checkAndRecordAiQuery(req.user!, session.workspaceId);
+    if (quotaError) {
+      return res.status(403).json({ error: { code: "QUOTA_EXCEEDED", message: quotaError } });
+    }
+
+    const { content, topK = DEFAULT_TOP_K } = parsed.data;
+    if (parsed.data.fileIds !== undefined) {
+      session.fileIds = parsed.data.fileIds;
+    }
+
+    let retrievalQuery = content;
+    if (content.length < 80) {
+      const prevUser = [...session.messages].reverse().find((m) => m.role === "user");
+      if (prevUser) retrievalQuery = `${prevUser.content}\n${content}`;
+    }
+
+    const wantsStream =
+      req.query.stream === "1" || Boolean(req.headers.accept?.includes("text/event-stream"));
+
+    if (wantsStream) {
+      res.setHeader("content-type", "text/event-stream; charset=utf-8");
+      res.setHeader("cache-control", "no-cache, no-transform");
+      res.setHeader("connection", "keep-alive");
+      res.setHeader("x-accel-buffering", "no");
+      res.flushHeaders();
+    }
+
+    const retrieved = await retrieveChunks(
+      retrievalQuery,
+      session.workspaceId,
+      topK,
+      session.fileIds.length > 0 ? session.fileIds : undefined,
+    );
+    if (!retrieved.ok) {
+      if (wantsStream) {
+        writeSse(res, "error", { code: retrieved.code, message: retrieved.message });
+        return res.end();
+      }
+      return res.status(retrieved.status).json({ error: { code: retrieved.code, message: retrieved.message } });
+    }
+
+    let answer = "No relevant content found in your indexed documents.";
+    let citations: { index: number; fileId: string; filename: string; chunkIndex: number; text: string }[] = [];
+
+    if (retrieved.hits.length > 0) {
+      const context = retrieved.hits.map((h, i) => `[${i + 1}] (${h.filename}) ${h.text}`).join("\n\n");
+      const history = session.messages.slice(-8).map((m) => ({
+        role: m.role as "user" | "assistant",
+        content: m.content,
+      }));
+      citations = retrieved.hits.map((h, i) => ({
+        index: i + 1,
+        fileId: h.fileId,
+        filename: h.filename,
+        chunkIndex: h.chunkIndex,
+        text: h.text,
+      }));
+
+      if (wantsStream) {
+        writeSse(res, "citations", { citations });
+        const streamed = await synthesizeAnswerStream(content, context, history, (text) => {
+          writeSse(res, "delta", { text });
+        });
+        if (streamed) {
+          answer = streamed;
+        } else {
+          answer = `Based on the indexed content:\n\n${context}`;
+          for (let i = 0; i < answer.length; i += 18) {
+            writeSse(res, "delta", { text: answer.slice(i, i + 18) });
+            await new Promise((r) => setTimeout(r, 12));
+          }
+        }
+      } else {
+        const synthesized = await synthesizeAnswer(content, context, history);
+        answer = synthesized ?? `Based on the indexed content:\n\n${context}`;
+      }
+    } else if (wantsStream) {
+      writeSse(res, "citations", { citations: [] });
+      for (let i = 0; i < answer.length; i += 12) {
+        writeSse(res, "delta", { text: answer.slice(i, i + 12) });
+        await new Promise((r) => setTimeout(r, 12));
+      }
+    }
+
+    if (session.messages.length === 0 && session.title === "New chat") {
+      session.title = deriveChatTitle(content);
+    }
+
+    session.messages.push({ role: "user", content, citations: [] });
+    session.messages.push({ role: "assistant", content: answer, citations });
+    session.updatedAt = new Date();
+    await session.save();
+
+    const userMessage = session.messages[session.messages.length - 2];
+    const assistantMessage = session.messages[session.messages.length - 1];
+    if (wantsStream) {
+      writeSse(res, "done", { session, userMessage, assistantMessage });
+      return res.end();
+    }
+    res.status(201).json({ session, userMessage, assistantMessage });
+  } catch (err) {
+    if (res.headersSent) {
+      const message = err instanceof Error ? err.message : "internal server error";
+      writeSse(res, "error", { code: "INTERNAL_ERROR", message });
+      return res.end();
+    }
+    next(err);
+  }
 });
 
 app.get("/admin/nodes/spawned", requireAdmin, (_req, res) => {
@@ -1479,6 +1765,7 @@ async function main() {
     Subscription.init(),
     UsageLedger.init(),
     PaymentEvent.init(),
+    ChatSession.init(),
   ]);
   const port = Number(process.env.COORDINATOR_PORT ?? 4000);
   app.listen(port, () => log.info({ port }, "coordinator listening"));

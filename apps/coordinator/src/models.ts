@@ -108,6 +108,35 @@ const paymentEventSchema = new Schema({
   createdAt: { type: Date, default: Date.now },
 });
 
+const chatCitationSchema = new Schema(
+  {
+    index: { type: Number, required: true },
+    fileId: { type: String, required: true },
+    filename: { type: String, required: true },
+    chunkIndex: { type: Number, required: true },
+    text: { type: String, default: "" },
+  },
+  { _id: false },
+);
+
+const chatMessageSchema = new Schema({
+  role: { type: String, enum: ["user", "assistant"], required: true },
+  content: { type: String, required: true },
+  citations: { type: [chatCitationSchema], default: [] },
+  createdAt: { type: Date, default: Date.now },
+});
+
+const chatSessionSchema = new Schema({
+  userId: { type: String, required: true, index: true },
+  workspaceId: { type: String, required: true, index: true },
+  title: { type: String, default: "New chat" },
+  fileIds: { type: [String], default: [] },
+  messages: { type: [chatMessageSchema], default: [] },
+  createdAt: { type: Date, default: Date.now },
+  updatedAt: { type: Date, default: Date.now },
+});
+chatSessionSchema.index({ userId: 1, workspaceId: 1, updatedAt: -1 });
+
 export const File = mongoose.model("File", fileSchema);
 export const StorageNode = mongoose.model("StorageNode", storageNodeSchema);
 export const Settings = mongoose.model("Settings", settingsSchema);
@@ -116,3 +145,4 @@ export const User = mongoose.model("User", userSchema);
 export const Subscription = mongoose.model("Subscription", subscriptionSchema);
 export const UsageLedger = mongoose.model("UsageLedger", usageLedgerSchema);
 export const PaymentEvent = mongoose.model("PaymentEvent", paymentEventSchema);
+export const ChatSession = mongoose.model("ChatSession", chatSessionSchema);
