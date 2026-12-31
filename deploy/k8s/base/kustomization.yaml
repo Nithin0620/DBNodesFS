@@ -11,3 +11,4 @@ resources:
   - embedder.yaml
   - web.yaml
   - ingress.yaml
+  - network-policies.yaml
