@@ -1,0 +1,36 @@
+- name: Join storage worker nodes to Kubernetes cluster
+  hosts: k8s_workers
+  become: true
+  vars:
+    aws_region: "ap-southeast-2"
+    project_name: "dbnodesfs"
+
+  tasks:
+    - name: Check if node already joined cluster
+      stat:
+        path: /etc/kubernetes/kubelet.conf
+      register: kubelet_conf
+
+    - name: Fetch kubeadm join command from AWS SSM
+      command: >
+        aws ssm get-parameter
+        --region {{ aws_region }}
+        --name /{{ project_name }}/kubeadm-join
+        --with-decryption
+        --query Parameter.Value
+        --output text
+      register: join_cmd
+      when: not kubelet_conf.stat.exists
+
+    - name: Join worker node to cluster
+      command: "{{ join_cmd.stdout }} --node-name={{ inventory_hostname }}"
+      when: not kubelet_conf.stat.exists
+
+    - name: Label worker node on master
+      delegate_to: "{{ groups['k8s_master'][0] }}"
+      become_user: ubuntu
+      command: kubectl label node {{ inventory_hostname }} role={{ node_role | default('storage') }} --overwrite
+      retries: 10
+      delay: 6
+      register: label_result
+      until: label_result.rc == 0

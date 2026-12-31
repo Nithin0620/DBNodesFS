@@ -1,0 +1,83 @@
+- name: Bootstrap Kubernetes control plane with kubeadm
+  hosts: k8s_master
+  become: true
+  vars:
+    aws_region: "ap-southeast-2"
+    project_name: "dbnodesfs"
+    pod_cidr: "192.168.0.0/16"
+    calico_version: "v3.28.2"
+
+  tasks:
+    - name: Check if cluster is already initialized
+      stat:
+        path: /etc/kubernetes/admin.conf
+      register: k8s_admin_conf
+
+    - name: Initialize Kubernetes control plane
+      command: >
+        kubeadm init
+        --apiserver-advertise-address={{ private_ip }}
+        --apiserver-cert-extra-sans={{ ansible_host }}
+        --pod-network-cidr={{ pod_cidr }}
+        --node-name={{ inventory_hostname }}
+      when: not k8s_admin_conf.stat.exists
+
+    - name: Create .kube directory for ubuntu user
+      file:
+        path: /home/ubuntu/.kube
+        state: directory
+        owner: ubuntu
+        group: ubuntu
+        mode: "0755"
+
+    - name: Copy admin.conf to ubuntu user kubeconfig
+      copy:
+        src: /etc/kubernetes/admin.conf
+        dest: /home/ubuntu/.kube/config
+        remote_src: true
+        owner: ubuntu
+        group: ubuntu
+        mode: "0600"
+
+    - name: Install Calico CNI
+      become_user: ubuntu
+      command: kubectl apply -f https://raw.githubusercontent.com/projectcalico/calico/{{ calico_version }}/manifests/calico.yaml
+
+    - name: Untaint control plane node so app pods can schedule on it
+      become_user: ubuntu
+      command: kubectl taint nodes {{ inventory_hostname }} node-role.kubernetes.io/control-plane:NoSchedule-
+      register: untaint_result
+      failed_when: untaint_result.rc != 0 and 'not found' not in untaint_result.stderr
+
+    - name: Label master node with role=app
+      become_user: ubuntu
+      command: kubectl label node {{ inventory_hostname }} role={{ node_role | default('app') }} --overwrite
+
+    - name: Install Helm
+      shell: curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
+      args:
+        creates: /usr/local/bin/helm
+
+    - name: Create join token refresh script
+      copy:
+        dest: /usr/local/bin/refresh-kubeadm-join.sh
+        mode: "0755"
+        content: |
+          #!/bin/bash
+          set -euo pipefail
+          JOIN_CMD=$(kubeadm token create --print-join-command)
+          aws ssm put-parameter \
+            --region "{{ aws_region }}" \
+            --name "/{{ project_name }}/kubeadm-join" \
+            --type "SecureString" \
+            --value "$JOIN_CMD" \
+            --overwrite
+
+    - name: Push initial kubeadm join command to AWS SSM
+      command: /usr/local/bin/refresh-kubeadm-join.sh
+
+    - name: Schedule join token refresh every 12 hours
+      copy:
+        dest: /etc/cron.d/kubeadm-join-refresh
+        mode: "0644"
+        content: "0 */12 * * * root /usr/local/bin/refresh-kubeadm-join.sh >/var/log/kubeadm-join-refresh.log 2>&1\n"

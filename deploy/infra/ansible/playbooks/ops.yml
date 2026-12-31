@@ -1,0 +1,101 @@
+- name: Setup ops server with Docker and Jenkins
+  hosts: ops
+  become: true
+
+  tasks:
+    - name: Install Docker and Compose plugin
+      apt:
+        update_cache: true
+        name:
+          - docker.io
+          - docker-compose-v2
+        state: present
+
+    - name: Enable and start Docker
+      systemd:
+        name: docker
+        enabled: true
+        state: started
+
+    - name: Add ubuntu user to docker group
+      user:
+        name: ubuntu
+        groups: docker
+        append: true
+
+    - name: Create ops directories
+      file:
+        path: "{{ item }}"
+        state: directory
+        owner: ubuntu
+        group: ubuntu
+        mode: "0755"
+      loop:
+        - /opt/jenkins
+        - /opt/monitoring
+
+    - name: Write Jenkins Dockerfile with CI tools
+      copy:
+        dest: /opt/jenkins/Dockerfile
+        owner: ubuntu
+        group: ubuntu
+        content: |
+          FROM jenkins/jenkins:lts-jdk21
+          USER root
+          RUN apt-get update && apt-get install -y --no-install-recommends \
+              ca-certificates curl gnupg jq unzip docker.io git \
+              && curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
+              && apt-get install -y nodejs \
+              && corepack enable \
+              && curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o /tmp/awscliv2.zip \
+              && unzip -qo /tmp/awscliv2.zip -d /tmp \
+              && /tmp/aws/install \
+              && rm -rf /tmp/aws /tmp/awscliv2.zip \
+              && curl -fsSL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin \
+              && curl -fsSL https://github.com/gitleaks/gitleaks/releases/download/v8.21.2/gitleaks_8.21.2_linux_x64.tar.gz \
+                 | tar -xz -C /usr/local/bin gitleaks \
+              && apt-get clean && rm -rf /var/lib/apt/lists/*
+          USER jenkins
+
+    - name: Write Jenkins docker-compose.yml
+      copy:
+        dest: /opt/jenkins/docker-compose.yml
+        owner: ubuntu
+        group: ubuntu
+        content: |
+          services:
+            jenkins:
+              build: .
+              container_name: jenkins
+              restart: unless-stopped
+              user: root
+              ports:
+                - "8080:8080"
+                - "50000:50000"
+              volumes:
+                - jenkins_home:/var/jenkins_home
+                - /var/run/docker.sock:/var/run/docker.sock
+              mem_limit: 2g
+              environment:
+                JAVA_OPTS: "-Xms512m -Xmx1024m"
+          volumes:
+            jenkins_home:
+
+    - name: Build and start Jenkins container
+      command: docker compose up -d --build
+      args:
+        chdir: /opt/jenkins
+
+    - name: Wait for Jenkins initial admin password
+      command: docker exec jenkins cat /var/jenkins_home/secrets/initialAdminPassword
+      register: jenkins_pass
+      retries: 20
+      delay: 6
+      until: jenkins_pass.rc == 0
+      changed_when: false
+
+    - name: Show Jenkins URL and initial admin password
+      debug:
+        msg:
+          - "Jenkins URL: http://{{ ansible_host }}:8080"
+          - "Initial Admin Password: {{ jenkins_pass.stdout }}"

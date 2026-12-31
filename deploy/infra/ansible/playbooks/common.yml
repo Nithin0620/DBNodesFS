@@ -1,0 +1,147 @@
+- name: Common OS setup and Kubernetes prerequisites
+  hosts: all
+  become: true
+  vars:
+    k8s_version: "v1.32"
+
+  tasks:
+    - name: Remove stale Kubernetes apt list before cache update
+      file:
+        path: /etc/apt/sources.list.d/kubernetes.list
+        state: absent
+      when: "'k8s_master' in group_names or 'k8s_workers' in group_names"
+
+    - name: Update apt cache and install base packages
+      apt:
+        update_cache: true
+        name:
+          - apt-transport-https
+          - ca-certificates
+          - curl
+          - gnupg
+          - jq
+          - unzip
+          - prometheus-node-exporter
+        state: present
+
+    - name: Ensure prometheus-node-exporter is enabled and started
+      systemd:
+        name: prometheus-node-exporter
+        enabled: true
+        state: started
+
+    - name: Check if AWS CLI v2 is installed
+      command: aws --version
+      register: aws_cli_check
+      failed_when: false
+      changed_when: false
+
+    - name: Install AWS CLI v2
+      shell: |
+        curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o /tmp/awscliv2.zip
+        unzip -qo /tmp/awscliv2.zip -d /tmp
+        /tmp/aws/install --update
+        rm -rf /tmp/aws /tmp/awscliv2.zip
+      when: aws_cli_check.rc != 0
+
+    - name: Create 2GB swap file on ops server
+      shell: |
+        fallocate -l 2G /swapfile
+        chmod 600 /swapfile
+        mkswap /swapfile
+        swapon /swapfile
+        echo '/swapfile none swap sw 0 0' >> /etc/fstab
+      args:
+        creates: /swapfile
+      when: "'ops' in group_names"
+
+    - name: Disable swap on Kubernetes nodes
+      shell: |
+        swapoff -a
+        sed -i '/ swap / s/^/#/' /etc/fstab
+      when: "'k8s_master' in group_names or 'k8s_workers' in group_names"
+
+    - name: Configure kernel modules for Kubernetes
+      copy:
+        dest: /etc/modules-load.d/k8s.conf
+        content: |
+          overlay
+          br_netfilter
+      when: "'k8s_master' in group_names or 'k8s_workers' in group_names"
+
+    - name: Load kernel modules
+      shell: |
+        modprobe overlay
+        modprobe br_netfilter
+      when: "'k8s_master' in group_names or 'k8s_workers' in group_names"
+
+    - name: Configure sysctl for Kubernetes networking
+      copy:
+        dest: /etc/sysctl.d/k8s.conf
+        content: |
+          net.bridge.bridge-nf-call-iptables  = 1
+          net.bridge.bridge-nf-call-ip6tables = 1
+          net.ipv4.ip_forward                 = 1
+      when: "'k8s_master' in group_names or 'k8s_workers' in group_names"
+
+    - name: Apply sysctl settings
+      command: sysctl --system
+      when: "'k8s_master' in group_names or 'k8s_workers' in group_names"
+
+    - name: Install containerd
+      apt:
+        name: containerd
+        state: present
+      when: "'k8s_master' in group_names or 'k8s_workers' in group_names"
+
+    - name: Configure containerd with SystemdCgroup
+      shell: |
+        mkdir -p /etc/containerd
+        containerd config default > /etc/containerd/config.toml
+        sed -i 's/SystemdCgroup = false/SystemdCgroup = true/' /etc/containerd/config.toml
+      when: "'k8s_master' in group_names or 'k8s_workers' in group_names"
+
+    - name: Restart and enable containerd
+      systemd:
+        name: containerd
+        enabled: true
+        state: restarted
+      when: "'k8s_master' in group_names or 'k8s_workers' in group_names"
+
+    - name: Create apt keyrings directory
+      file:
+        path: /etc/apt/keyrings
+        state: directory
+        mode: "0755"
+      when: "'k8s_master' in group_names or 'k8s_workers' in group_names"
+
+    - name: Download Kubernetes apt signing key
+      shell: |
+        curl -fsSL "https://pkgs.k8s.io/core:/stable:/{{ k8s_version }}/deb/Release.key" | gpg --dearmor --yes -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+      when: "'k8s_master' in group_names or 'k8s_workers' in group_names"
+
+    - name: Add Kubernetes apt repository
+      copy:
+        dest: /etc/apt/sources.list.d/kubernetes.list
+        content: "deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/{{ k8s_version }}/deb/ /\n"
+      when: "'k8s_master' in group_names or 'k8s_workers' in group_names"
+
+    - name: Install kubelet, kubeadm, and kubectl
+      apt:
+        update_cache: true
+        name:
+          - kubelet
+          - kubeadm
+          - kubectl
+        state: present
+      when: "'k8s_master' in group_names or 'k8s_workers' in group_names"
+
+    - name: Hold Kubernetes packages
+      command: apt-mark hold kubelet kubeadm kubectl
+      when: "'k8s_master' in group_names or 'k8s_workers' in group_names"
+
+    - name: Enable kubelet service
+      systemd:
+        name: kubelet
+        enabled: true
+      when: "'k8s_master' in group_names or 'k8s_workers' in group_names"
