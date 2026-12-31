@@ -59,6 +59,7 @@ export default function Landing({
   onSignOut: () => void;
 }) {
   const btnRef = useRef<HTMLDivElement>(null);
+  const navBtnRef = useRef<HTMLDivElement>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
 
@@ -107,6 +108,15 @@ export default function Landing({
         shape: "rectangular",
         width: 250,
       });
+      if (navBtnRef.current) {
+        navBtnRef.current.innerHTML = "";
+        gsi.renderButton(navBtnRef.current, {
+          theme: "filled_black",
+          size: "medium",
+          shape: "rectangular",
+          text: "signin_with",
+        });
+      }
     };
 
     init();
@@ -188,6 +198,8 @@ export default function Landing({
                   Sign out
                 </button>
               </>
+            ) : CLIENT_ID ? (
+              <div ref={navBtnRef} style={{ minHeight: 32, display: "flex", alignItems: "center" }} />
             ) : (
               <a
                 href="#auth-box"
@@ -285,6 +297,7 @@ export default function Landing({
                 flexDirection: "column",
                 alignItems: "center",
                 gap: 12,
+                scrollMarginTop: 96,
               }}
             >
               {user ? (
