@@ -188,9 +188,25 @@ export const adminSubscriptionUpdateSchema = z.object({
 
 export const sha256Schema = z.string().regex(/^[a-f0-9]{64}$/);
 
+export const uploadInitSchema = z.object({
+  filename: z.string().min(1).max(512),
+  mime: z.string().min(1).max(255),
+  size: z.number().int().nonnegative(),
+  workspaceId: z.string().min(1).optional(),
+  replicationFactor: z.number().int().min(1).max(20).optional(),
+  idempotencyKey: z.string().min(1).max(255),
+  sha256: sha256Schema.optional(),
+});
+
+export const uploadCompleteSchema = z.object({
+  sha256: sha256Schema.optional(),
+});
+
 export type HeartbeatInput = z.infer<typeof heartbeatSchema>;
 export type SettingsUpdateInput = z.infer<typeof settingsUpdateSchema>;
 export type NodeStatusUpdateInput = z.infer<typeof nodeStatusUpdateSchema>;
 export type UploadMetaInput = z.infer<typeof uploadMetaSchema>;
+export type UploadInitInput = z.infer<typeof uploadInitSchema>;
+export type UploadCompleteInput = z.infer<typeof uploadCompleteSchema>;
 export type SearchRequestInput = z.infer<typeof searchRequestSchema>;
 export type AskRequestInput = z.infer<typeof askRequestSchema>;

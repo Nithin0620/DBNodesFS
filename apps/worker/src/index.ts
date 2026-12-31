@@ -16,6 +16,7 @@ const connection = new Redis(process.env.REDIS_URL ?? "redis://localhost:6379", 
 const EMBEDDER_URL = process.env.EMBEDDER_URL ?? "http://localhost:8000";
 const QDRANT_URL = process.env.QDRANT_URL ?? "http://localhost:6333";
 const INTERNAL_TOKEN = process.env.INTERNAL_TOKEN ?? "";
+const CHUNK_TIMEOUT_MS = Number(process.env.CHUNK_TIMEOUT_MS ?? 5000);
 const internalHeaders: Record<string, string> = INTERNAL_TOKEN
   ? { "x-internal-token": INTERNAL_TOKEN }
   : {};
@@ -35,7 +36,7 @@ const files = mongoose.connection.collection<{
   status: string;
   indexStatus: string;
   mime: string;
-  chunks: { sha256: string; nodeIds: string[] }[];
+  chunks: { index: number; sha256: string; nodeIds: string[] }[];
   workspaceId: string;
 }>("files");
 
@@ -122,8 +123,9 @@ new Worker<{ fileId: string }>(
         const response = await fetch(`${url}/internal/chunks/${sha256}`, {
           method: "DELETE",
           headers: internalHeaders,
-        });
-        if (response.ok) {
+          signal: AbortSignal.timeout(CHUNK_TIMEOUT_MS),
+        }).catch(() => null);
+        if (response?.ok) {
           deleted += 1;
         }
       }
@@ -173,6 +175,7 @@ new Worker<IndexJobData>(
         for (const url of candidateUrls) {
           const res = await fetch(`${url}/internal/chunks/${chunk.sha256}`, {
             headers: internalHeaders,
+            signal: AbortSignal.timeout(CHUNK_TIMEOUT_MS),
           }).catch(() => null);
           if (!res?.ok) continue;
           data = Buffer.from(await res.arrayBuffer());
@@ -274,11 +277,11 @@ new Worker<IndexJobData>(
   { connection },
 );
 
-new Worker<{ nodeId: string }>(
+new Worker<{ nodeId?: string; fileId?: string; reason?: string }>(
   QUEUE_REPAIR,
   async (job) => {
-    const { nodeId } = job.data;
-    log.info({ nodeId }, "repair start");
+    const { nodeId, fileId, reason } = job.data ?? {};
+    log.info({ nodeId, fileId, reason }, "repair start");
 
     const settings = await mongoose.connection
       .collection("settings")
@@ -291,16 +294,16 @@ new Worker<{ nodeId: string }>(
     );
     const reachable = new Map(allNodes.map((n) => [n.nodeId, n.advertiseUrl]));
 
-    const affectedFiles = await files
-      .find({ status: "committed", "chunks.nodeIds": nodeId })
-      .toArray();
+    const query =
+      fileId && mongoose.isValidObjectId(fileId)
+        ? { _id: new mongoose.Types.ObjectId(fileId), status: "committed" }
+        : { status: "committed" };
+    const committedFiles = await files.find(query).toArray();
 
     let replicatedChunks = 0;
 
-    for (const file of affectedFiles) {
+    for (const file of committedFiles) {
       for (const chunk of file.chunks) {
-        if (!chunk.nodeIds.includes(nodeId)) continue;
-
         const liveIds = chunk.nodeIds.filter((id) => healthy.has(id));
         if (liveIds.length >= replicationFactor) continue;
 
@@ -310,40 +313,59 @@ new Worker<{ nodeId: string }>(
         );
         if (candidates.length === 0) continue;
 
-        const sourceId = chunk.nodeIds.find((id) => reachable.has(id));
-        const sourceUrl = sourceId ? reachable.get(sourceId) : undefined;
-        if (!sourceUrl) continue;
+        const sourceIds = chunk.nodeIds
+          .filter((id) => reachable.has(id))
+          .sort((a, b) => (healthy.has(a) ? 0 : 1) - (healthy.has(b) ? 0 : 1));
+        let data: Buffer | null = null;
+        for (const sourceId of sourceIds) {
+          const sourceUrl = reachable.get(sourceId);
+          if (!sourceUrl) continue;
+          try {
+            const dataRes = await fetch(`${sourceUrl}/internal/chunks/${chunk.sha256}`, {
+              headers: internalHeaders,
+              signal: AbortSignal.timeout(CHUNK_TIMEOUT_MS),
+            });
+            if (!dataRes.ok) continue;
+            const buf = Buffer.from(await dataRes.arrayBuffer());
+            if (createHash("sha256").update(buf).digest("hex") === chunk.sha256) {
+              data = buf;
+              break;
+            }
+          } catch {
+            continue;
+          }
+        }
+        if (!data) continue;
 
-        const dataRes = await fetch(`${sourceUrl}/internal/chunks/${chunk.sha256}`, {
-          headers: internalHeaders,
-        });
-        if (!dataRes.ok) continue;
-        const data = Buffer.from(await dataRes.arrayBuffer());
-
-        const targets = candidates.slice(0, need);
         const addedIds: string[] = [];
-        for (const target of targets) {
-          const putRes = await fetch(`${target.advertiseUrl}/internal/chunks/${chunk.sha256}`, {
-            method: "PUT",
-            headers: { "content-type": "application/octet-stream", ...internalHeaders },
-            body: data,
-          });
-          if (putRes.ok) {
-            addedIds.push(target.nodeId);
-            replicatedChunks += 1;
+        for (const target of candidates) {
+          if (addedIds.length >= need) break;
+          try {
+            const putRes = await fetch(`${target.advertiseUrl}/internal/chunks/${chunk.sha256}`, {
+              method: "PUT",
+              headers: { "content-type": "application/octet-stream", ...internalHeaders },
+              body: data,
+              signal: AbortSignal.timeout(CHUNK_TIMEOUT_MS),
+            });
+            if (putRes.ok) {
+              addedIds.push(target.nodeId);
+              replicatedChunks += 1;
+            }
+          } catch {
+            continue;
           }
         }
 
         if (addedIds.length > 0) {
           await files.updateOne(
-            { _id: file._id, "chunks.sha256": chunk.sha256 },
-            { $push: { "chunks.$.nodeIds": { $each: addedIds } } },
+            { _id: file._id, "chunks.index": chunk.index },
+            { $addToSet: { "chunks.$.nodeIds": { $each: addedIds } } },
           );
         }
       }
     }
 
-    log.info({ nodeId, replicatedChunks }, "repair complete");
+    log.info({ nodeId, fileId, reason, replicatedChunks }, "repair complete");
     return { replicatedChunks };
   },
   { connection },

@@ -1,0 +1,86 @@
+- name: Install Velero backup operator for Kubernetes and EBS snapshots
+  hosts: k8s_master
+  become: true
+  vars:
+    aws_region: "ap-southeast-2"
+    project_name: "dbnodesfs"
+    velero_cli_version: "v1.15.2"
+
+  tasks:
+    - name: Install Velero CLI binary
+      shell: |
+        curl -fsSL "https://github.com/vmware-tanzu/velero/releases/download/{{ velero_cli_version }}/velero-{{ velero_cli_version }}-linux-amd64.tar.gz" -o /tmp/velero.tar.gz
+        tar -xzf /tmp/velero.tar.gz -C /tmp
+        mv "/tmp/velero-{{ velero_cli_version }}-linux-amd64/velero" /usr/local/bin/velero
+        chmod +x /usr/local/bin/velero
+        rm -rf /tmp/velero.tar.gz "/tmp/velero-{{ velero_cli_version }}-linux-amd64"
+      args:
+        creates: /usr/local/bin/velero
+
+    - name: Get AWS account ID
+      become_user: ubuntu
+      command: aws sts get-caller-identity --query Account --output text
+      register: aws_account
+      changed_when: false
+
+    - name: Add vmware-tanzu Helm repository
+      become_user: ubuntu
+      shell: |
+        helm repo add vmware-tanzu https://vmware-tanzu.github.io/helm-charts --force-update
+        helm repo update
+
+    - name: Write Velero Helm values
+      become_user: ubuntu
+      copy:
+        dest: /tmp/velero-values.yaml
+        content: |
+          nodeSelector:
+            role: app
+          initContainers:
+            - name: velero-plugin-for-aws
+              image: velero/velero-plugin-for-aws:v1.11.0
+              volumeMounts:
+                - mountPath: /target
+                  name: plugins
+          credentials:
+            useSecret: false
+          snapshotsEnabled: true
+          deployNodeAgent: false
+          configuration:
+            backupStorageLocation:
+              - name: default
+                provider: aws
+                bucket: "{{ project_name }}-velero-backups-{{ aws_account.stdout }}"
+                config:
+                  region: "{{ aws_region }}"
+            volumeSnapshotLocation:
+              - name: default
+                provider: aws
+                config:
+                  region: "{{ aws_region }}"
+          schedules:
+            dbnodesfs-nightly:
+              schedule: "0 2 * * *"
+              template:
+                includedNamespaces:
+                  - dbnodesfs
+                snapshotVolumes: true
+                ttl: 168h0m0s
+
+    - name: Install Velero via Helm
+      become_user: ubuntu
+      command: >
+        helm upgrade --install velero vmware-tanzu/velero
+        --namespace velero --create-namespace
+        -f /tmp/velero-values.yaml
+        --wait --timeout 5m
+
+    - name: Verify Velero backup storage location
+      become_user: ubuntu
+      command: velero backup-location get
+      register: bsl_status
+      changed_when: false
+
+    - name: Show Velero status
+      debug:
+        var: bsl_status.stdout_lines

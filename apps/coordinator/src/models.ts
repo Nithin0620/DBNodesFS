@@ -17,7 +17,7 @@ const fileSchema = new Schema({
   filename: { type: String, required: true },
   mime: { type: String, required: true },
   size: { type: Number, required: true },
-  sha256: { type: String, required: true },
+  sha256: { type: String, default: "" },
   status: {
     type: String,
     enum: ["uploading", "committed", "deleted"],
@@ -28,9 +28,19 @@ const fileSchema = new Schema({
     enum: ["pending", "extracting", "indexing", "indexed", "skipped", "failed"],
     default: "pending",
   },
+  idempotencyKey: { type: String },
+  uploadExpiresAt: { type: Date },
+  replicationFactor: { type: Number },
+  chunkSizeBytes: { type: Number },
+  totalChunks: { type: Number },
   chunks: { type: [chunkSchema], default: [] },
   createdAt: { type: Date, default: Date.now },
 });
+fileSchema.index(
+  { workspaceId: 1, idempotencyKey: 1 },
+  { unique: true, partialFilterExpression: { idempotencyKey: { $exists: true, $type: "string" } } },
+);
+fileSchema.index({ status: 1, uploadExpiresAt: 1 });
 
 const storageNodeSchema = new Schema({
   nodeId: { type: String, required: true, unique: true },

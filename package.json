@@ -13,6 +13,9 @@
     "dev:all": "bash scripts/dev.sh",
     "infra:up": "docker compose up -d mongo redis qdrant",
     "infra:down": "docker compose down",
+    "test": "pnpm build && node test/chaos.mjs && node test/resilience.mjs",
+    "test:chaos": "pnpm build && node test/chaos.mjs",
+    "test:resilience": "pnpm build && node test/resilience.mjs",
     "clean": "rm -rf packages/*/dist apps/*/dist"
   },
   "devDependencies": {

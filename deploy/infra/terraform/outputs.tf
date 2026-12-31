@@ -26,6 +26,10 @@ output "storage_asg_name" {
   value = aws_autoscaling_group.k8s_storage.name
 }
 
+output "velero_bucket_name" {
+  value = aws_s3_bucket.velero.bucket
+}
+
 resource "local_file" "ansible_inventory" {
   filename = "${path.module}/../ansible/inventory.ini"
 

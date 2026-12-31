@@ -231,36 +231,115 @@ export async function updateAdminUserSubscription(
   await api(`/admin/users/${encodeURIComponent(userId)}/subscription`, "PATCH", body);
 }
 
+async function fetchWithRetry(
+  url: string,
+  init: RequestInit,
+  maxRetries = 4,
+): Promise<Response> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      const res = await fetch(url, init);
+      if (res.status < 500 || attempt === maxRetries) {
+        return res;
+      }
+    } catch (err) {
+      lastError = err;
+      if (attempt === maxRetries) throw err;
+    }
+    await new Promise((r) => setTimeout(r, 300 * 2 ** attempt));
+  }
+  throw lastError instanceof Error ? lastError : new Error("network error");
+}
+
+async function fileSha256Hex(file: File): Promise<string | undefined> {
+  if (!globalThis.crypto?.subtle) return undefined;
+  const digest = await globalThis.crypto.subtle.digest("SHA-256", await file.arrayBuffer());
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+function makeIdempotencyKey(): string {
+  if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
+  return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
 export async function rawUpload(
   file: File,
   workspaceId?: string,
   replicationFactor?: number,
 ): Promise<FileRecord> {
-  const headers: Record<string, string> = { "content-type": "application/octet-stream" };
   const token = getStoredToken();
-  if (token) headers.authorization = `Bearer ${token}`;
+  const authHeaders: Record<string, string> = token ? { authorization: `Bearer ${token}` } : {};
+  const idempotencyKey = makeIdempotencyKey();
+  const sha256 = await fileSha256Hex(file);
 
-  const params = new URLSearchParams({
-    filename: file.name,
-    mime: file.type || "application/octet-stream",
-  });
-  if (workspaceId) params.set("workspaceId", workspaceId);
-  if (replicationFactor) params.set("replicationFactor", String(replicationFactor));
-
-  const res = await fetch(`${API_BASE}/files?${params}`, {
+  const initRes = await fetchWithRetry(`${API_BASE}/uploads/init`, {
     method: "POST",
-    headers,
-    body: file,
+    headers: { "content-type": "application/json", ...authHeaders },
+    body: JSON.stringify({
+      filename: file.name,
+      mime: file.type || "application/octet-stream",
+      size: file.size,
+      idempotencyKey,
+      ...(workspaceId ? { workspaceId } : {}),
+      ...(replicationFactor ? { replicationFactor } : {}),
+      ...(sha256 ? { sha256 } : {}),
+    }),
   });
-
-  const payload = await res.json().catch(() => null);
-  if (res.status === 401) {
+  const initPayload = await initRes.json().catch(() => null);
+  if (initRes.status === 401) {
     clearStoredAuth();
     unauthorizedHandler?.();
   }
-  if (!res.ok) {
-    const message = payload?.error?.message ?? res.statusText;
-    throw new Error(message);
+  if (!initRes.ok) {
+    throw new Error(initPayload?.error?.message ?? initRes.statusText);
   }
-  return (payload as { file: FileRecord }).file;
+
+  const initData = initPayload as {
+    uploadId: string;
+    status: string;
+    chunkSizeBytes: number;
+    totalChunks: number;
+    uploadedChunks: number[];
+    file?: FileRecord;
+  };
+  if (initData.status === "committed" && initData.file) {
+    return initData.file;
+  }
+
+  const done = new Set<number>(initData.uploadedChunks);
+  for (let index = 0; index < initData.totalChunks; index++) {
+    if (done.has(index)) continue;
+    const slice = file.slice(index * initData.chunkSizeBytes, (index + 1) * initData.chunkSizeBytes);
+    const chunkRes = await fetchWithRetry(`${API_BASE}/uploads/${encodeURIComponent(initData.uploadId)}/chunks/${index}`, {
+      method: "PUT",
+      headers: { "content-type": "application/octet-stream", ...authHeaders },
+      body: slice,
+    });
+    const chunkPayload = await chunkRes.json().catch(() => null);
+    if (chunkRes.status === 401) {
+      clearStoredAuth();
+      unauthorizedHandler?.();
+    }
+    if (!chunkRes.ok) {
+      throw new Error(chunkPayload?.error?.message ?? chunkRes.statusText);
+    }
+  }
+
+  const completeRes = await fetchWithRetry(`${API_BASE}/uploads/${encodeURIComponent(initData.uploadId)}/complete`, {
+    method: "POST",
+    headers: { "content-type": "application/json", ...authHeaders },
+    body: JSON.stringify(sha256 ? { sha256 } : {}),
+  });
+  const completePayload = await completeRes.json().catch(() => null);
+  if (completeRes.status === 401) {
+    clearStoredAuth();
+    unauthorizedHandler?.();
+  }
+  if (!completeRes.ok) {
+    throw new Error(completePayload?.error?.message ?? completeRes.statusText);
+  }
+  return (completePayload as { file: FileRecord }).file;
 }

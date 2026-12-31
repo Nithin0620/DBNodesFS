@@ -5,3 +5,4 @@
 - import_playbook: playbooks/ops.yml
 - import_playbook: playbooks/monitoring.yml
 - import_playbook: playbooks/k8s-monitoring.yml
+- import_playbook: playbooks/k8s-velero.yml

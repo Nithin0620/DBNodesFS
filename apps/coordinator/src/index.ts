@@ -24,6 +24,8 @@ import {
   QUEUE_REPAIR,
   searchRequestSchema,
   settingsUpdateSchema,
+  uploadCompleteSchema,
+  uploadInitSchema,
   uploadMetaSchema,
   type PlanId,
 } from "@dbnodesfs/shared";
@@ -56,9 +58,112 @@ const spawnedNodes = new Map<string, ChildProcess>();
 
 const CORS_ORIGIN = process.env.CORS_ORIGIN ?? "*";
 const INTERNAL_TOKEN = process.env.INTERNAL_TOKEN ?? "";
+const CHUNK_TIMEOUT_MS = Number(process.env.CHUNK_TIMEOUT_MS ?? 5000);
+const UPLOAD_TTL_MS = Number(process.env.UPLOAD_TTL_MS ?? 30 * 60 * 1000);
+const UPLOAD_SWEEP_INTERVAL_MS = Number(process.env.UPLOAD_SWEEP_INTERVAL_MS ?? 10_000);
 
 function internalHeaders(): Record<string, string> {
   return INTERNAL_TOKEN ? { "x-internal-token": INTERNAL_TOKEN } : {};
+}
+
+async function putChunkToNode(advertiseUrl: string, hash: string, data: Buffer): Promise<boolean> {
+  try {
+    const response = await fetch(`${advertiseUrl}/internal/chunks/${hash}`, {
+      method: "PUT",
+      headers: { "content-type": "application/octet-stream", ...internalHeaders() },
+      body: data,
+      signal: AbortSignal.timeout(CHUNK_TIMEOUT_MS),
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+async function markNodeDown(nodeId: string, deadNodeIds: Set<string>) {
+  if (deadNodeIds.has(nodeId)) return;
+  deadNodeIds.add(nodeId);
+  await StorageNode.updateOne({ nodeId }, { $set: { status: "down" } });
+  await repairQueue.add("repair-node", { nodeId });
+  log.warn({ nodeId }, "node failed during upload, marked down and repair enqueued");
+}
+
+async function rollbackWrittenChunks(
+  written: { nodeId: string; url: string; sha256: string }[],
+  deadNodeIds: Set<string>,
+) {
+  const uniqueHashes = [...new Set(written.map((item) => item.sha256))];
+  const unreferenced = new Set<string>();
+  for (const hash of uniqueHashes) {
+    const refs = await File.countDocuments({ "chunks.sha256": hash, status: { $ne: "deleted" } });
+    if (refs === 0) unreferenced.add(hash);
+  }
+  await Promise.all(
+    written
+      .filter((item) => !deadNodeIds.has(item.nodeId) && unreferenced.has(item.sha256))
+      .map((item) =>
+        fetch(`${item.url}/internal/chunks/${item.sha256}`, {
+          method: "DELETE",
+          headers: internalHeaders(),
+          signal: AbortSignal.timeout(CHUNK_TIMEOUT_MS),
+        }).catch(() => {}),
+      ),
+  );
+}
+
+async function replicateChunk(
+  nodes: { nodeId: string; advertiseUrl: string }[],
+  chunk: { index: number; sha256: string; data: Buffer },
+  factor: number,
+  quorum: number,
+  deadNodeIds: Set<string>,
+  written: { nodeId: string; url: string; sha256: string }[],
+): Promise<{ ok: true; nodeIds: string[]; degraded: boolean } | { ok: false; message: string }> {
+  const liveNodes = nodes.filter((n) => !deadNodeIds.has(n.nodeId));
+  if (liveNodes.length < quorum) {
+    return {
+      ok: false,
+      message: `chunk ${chunk.index} cannot reach quorum ${quorum} with ${liveNodes.length} live nodes`,
+    };
+  }
+  const targets = chooseNodes(liveNodes, Math.min(factor, liveNodes.length), chunk.index);
+  const tried = new Set(targets.map((n) => n.nodeId));
+  const results = await Promise.all(
+    targets.map(async (node) => ({
+      node,
+      ok: await putChunkToNode(node.advertiseUrl, chunk.sha256, chunk.data),
+    })),
+  );
+  const succeededNodeIds: string[] = [];
+  for (const r of results) {
+    if (r.ok) {
+      succeededNodeIds.push(r.node.nodeId);
+      written.push({ nodeId: r.node.nodeId, url: r.node.advertiseUrl, sha256: chunk.sha256 });
+    } else {
+      await markNodeDown(r.node.nodeId, deadNodeIds);
+    }
+  }
+  if (succeededNodeIds.length < factor) {
+    const spares = nodes.filter((n) => !deadNodeIds.has(n.nodeId) && !tried.has(n.nodeId));
+    for (const spare of spares) {
+      if (succeededNodeIds.length >= factor) break;
+      tried.add(spare.nodeId);
+      const ok = await putChunkToNode(spare.advertiseUrl, chunk.sha256, chunk.data);
+      if (ok) {
+        succeededNodeIds.push(spare.nodeId);
+        written.push({ nodeId: spare.nodeId, url: spare.advertiseUrl, sha256: chunk.sha256 });
+      } else {
+        await markNodeDown(spare.nodeId, deadNodeIds);
+      }
+    }
+  }
+  if (succeededNodeIds.length < quorum) {
+    return {
+      ok: false,
+      message: `chunk ${chunk.index} wrote ${succeededNodeIds.length} replicas, need quorum ${quorum}`,
+    };
+  }
+  return { ok: true, nodeIds: succeededNodeIds, degraded: succeededNodeIds.length < factor };
 }
 
 app.use(createHttpLogger(log));
@@ -201,12 +306,17 @@ app.post("/internal/heartbeat", async (req, res) => {
     return res.status(400).json({ error: { code: "INVALID_INPUT", message: parsed.error.message } });
   }
   const { nodeId, ...metrics } = parsed.data;
-  await StorageNode.findOneAndUpdate(
+  const prev = await StorageNode.findOneAndUpdate(
     { nodeId },
     { $set: { ...metrics, lastHeartbeatAt: new Date() }, $setOnInsert: { status: "healthy" } },
     { upsert: true },
   );
-  await StorageNode.updateOne({ nodeId, status: "down" }, { $set: { status: "healthy" } });
+  const recovered = await StorageNode.updateOne({ nodeId, status: "down" }, { $set: { status: "healthy" } });
+  if (!prev || recovered.modifiedCount > 0) {
+    const reason = !prev ? "node-joined" : "node-recovered";
+    await repairQueue.add("repair-under-replicated", { nodeId, reason });
+    log.info({ nodeId, reason }, "node healthy, repair enqueued");
+  }
   res.json({ status: "ok" });
 });
 
@@ -533,59 +643,36 @@ app.post(
       }
     }
 
+    const quorum = Math.max(1, Math.ceil(factor / 2));
     const nodes = await StorageNode.find({ status: "healthy" }).sort({ nodeId: 1 });
-    if (nodes.length < factor) {
+    if (nodes.length < quorum) {
       return res.status(503).json({
         error: {
           code: "NOT_ENOUGH_NODES",
-          message: `need ${factor} healthy nodes, have ${nodes.length}`,
+          message: `need at least ${quorum} healthy nodes for quorum, have ${nodes.length}`,
         },
       });
     }
     const chunks = splitChunks(body, settings.chunkSizeBytes);
     const storedChunks: { index: number; sha256: string; size: number; nodeIds: string[] }[] = [];
-    const written: { url: string; sha256: string }[] = [];
-    async function rollbackWritten() {
-      for (const item of written) {
-        const refs = await File.countDocuments({ "chunks.sha256": item.sha256, status: { $ne: "deleted" } });
-        if (refs === 0) {
-          await fetch(`${item.url}/internal/chunks/${item.sha256}`, {
-            method: "DELETE",
-            headers: internalHeaders(),
-          }).catch(() => {});
-        }
-      }
-    }
+    const written: { nodeId: string; url: string; sha256: string }[] = [];
+    const deadNodeIds = new Set<string>();
+    let degraded = false;
+
     for (const chunk of chunks) {
-      const targets = chooseNodes(nodes, factor, chunk.index);
-      const results = await Promise.all(
-        targets.map(async (node) => {
-          const response = await fetch(`${node.advertiseUrl}/internal/chunks/${chunk.sha256}`, {
-            method: "PUT",
-            headers: { "content-type": "application/octet-stream", ...internalHeaders() },
-            body: chunk.data,
-          }).catch(() => null);
-          return { node, ok: Boolean(response?.ok) };
-        }),
-      );
-      for (const r of results) {
-        if (r.ok) written.push({ url: r.node.advertiseUrl, sha256: chunk.sha256 });
-      }
-      const failed = results.find((r) => !r.ok);
-      if (failed) {
-        await rollbackWritten();
-        return res.status(502).json({
-          error: {
-            code: "WRITE_FAILED",
-            message: `failed to write chunk ${chunk.index} to ${failed.node.nodeId}`,
-          },
+      const result = await replicateChunk(nodes, chunk, factor, quorum, deadNodeIds, written);
+      if (!result.ok) {
+        await rollbackWrittenChunks(written, deadNodeIds);
+        return res.status(503).json({
+          error: { code: "QUORUM_FAILED", message: result.message },
         });
       }
+      if (result.degraded) degraded = true;
       storedChunks.push({
         index: chunk.index,
         sha256: chunk.sha256,
         size: chunk.size,
-        nodeIds: targets.map((node) => node.nodeId),
+        nodeIds: result.nodeIds,
       });
     }
     const file = await File.create({
@@ -597,6 +684,9 @@ app.post(
       sha256: sha256(body),
       status: "committed",
       indexStatus: "pending",
+      replicationFactor: factor,
+      chunkSizeBytes: settings.chunkSizeBytes,
+      totalChunks: storedChunks.length,
       chunks: storedChunks,
     });
     await UsageLedger.findOneAndUpdate(
@@ -605,6 +695,9 @@ app.post(
       { upsert: true },
     );
     await indexQueue.add("index-file", { fileId: file.id, workspaceId: file.workspaceId });
+    if (degraded) {
+      await repairQueue.add("repair-under-replicated", { fileId: file.id });
+    }
     res.status(201).json({ file });
     } catch (err) {
       next(err);
@@ -612,12 +705,289 @@ app.post(
   },
 );
 
+app.post("/uploads/init", async (req, res, next) => {
+  try {
+    const parsed = uploadInitSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: { code: "INVALID_INPUT", message: parsed.error.message } });
+    }
+    const workspaceId =
+      req.user!.role === "admin" && parsed.data.workspaceId ? parsed.data.workspaceId : req.user!.workspaceId;
+    const settings = await getSettings();
+
+    const existing = await File.findOne({ workspaceId, idempotencyKey: parsed.data.idempotencyKey });
+    if (existing) {
+      if (existing.status === "deleted") {
+        return res.status(409).json({
+          error: { code: "UPLOAD_EXPIRED", message: "upload expired or deleted" },
+        });
+      }
+      const uploadedChunks = existing.chunks.map((c) => c.index).sort((a, b) => a - b);
+      if (existing.status === "uploading") {
+        await File.updateOne(
+          { _id: existing._id, status: "uploading" },
+          { $set: { uploadExpiresAt: new Date(Date.now() + UPLOAD_TTL_MS) } },
+        );
+      }
+      return res.status(200).json({
+        uploadId: existing.id,
+        status: existing.status,
+        chunkSizeBytes: existing.chunkSizeBytes ?? settings.chunkSizeBytes,
+        totalChunks: existing.totalChunks ?? Math.ceil(existing.size / (existing.chunkSizeBytes ?? settings.chunkSizeBytes)),
+        uploadedChunks,
+        ...(existing.status === "committed" ? { file: existing } : {}),
+      });
+    }
+
+    const sub = await getOrCreateSubscription(req.user!.userId, workspaceId);
+    const usage = await getOrCreateUsage(workspaceId);
+    if (sub.status === "past_due") {
+      return res.status(402).json({ error: { code: "PAYMENT_REQUIRED", message: "subscription past due" } });
+    }
+    const plan = PLANS[(sub.planId as PlanId) in PLANS ? (sub.planId as PlanId) : "free"];
+    const factor =
+      parsed.data.replicationFactor ??
+      (sub.billingMode === "plan" ? Math.min(settings.replicationFactor, plan.maxReplicationFactor) : settings.replicationFactor);
+
+    if (sub.billingMode === "plan" && req.user!.role !== "admin") {
+      if (factor > plan.maxReplicationFactor) {
+        return res.status(403).json({
+          error: {
+            code: "PLAN_LIMIT",
+            message: `${plan.name} plan allows up to ${plan.maxReplicationFactor}x replication`,
+          },
+        });
+      }
+      if (usage.logicalBytes + parsed.data.size > plan.storageQuotaBytes) {
+        return res.status(403).json({
+          error: { code: "QUOTA_EXCEEDED", message: `${plan.name} storage quota exceeded` },
+        });
+      }
+    }
+
+    const quorum = Math.max(1, Math.ceil(factor / 2));
+    const healthyCount = await StorageNode.countDocuments({ status: "healthy" });
+    if (healthyCount < quorum) {
+      return res.status(503).json({
+        error: {
+          code: "NOT_ENOUGH_NODES",
+          message: `need at least ${quorum} healthy nodes for quorum, have ${healthyCount}`,
+        },
+      });
+    }
+
+    const chunkSizeBytes = settings.chunkSizeBytes;
+    const totalChunks = Math.ceil(parsed.data.size / chunkSizeBytes);
+    let file;
+    try {
+      file = await File.create({
+        workspaceId,
+        ownerId: req.user!.userId,
+        filename: parsed.data.filename,
+        mime: parsed.data.mime,
+        size: parsed.data.size,
+        sha256: parsed.data.sha256 ?? "",
+        status: "uploading",
+        indexStatus: "pending",
+        idempotencyKey: parsed.data.idempotencyKey,
+        uploadExpiresAt: new Date(Date.now() + UPLOAD_TTL_MS),
+        replicationFactor: factor,
+        chunkSizeBytes,
+        totalChunks,
+        chunks: [],
+      });
+    } catch (err) {
+      if ((err as { code?: number }).code === 11000) {
+        const raced = await File.findOne({ workspaceId, idempotencyKey: parsed.data.idempotencyKey });
+        if (raced) {
+          return res.status(200).json({
+            uploadId: raced.id,
+            status: raced.status,
+            chunkSizeBytes: raced.chunkSizeBytes ?? chunkSizeBytes,
+            totalChunks: raced.totalChunks ?? totalChunks,
+            uploadedChunks: raced.chunks.map((c) => c.index).sort((a, b) => a - b),
+            ...(raced.status === "committed" ? { file: raced } : {}),
+          });
+        }
+      }
+      throw err;
+    }
+
+    res.status(201).json({
+      uploadId: file.id,
+      status: file.status,
+      chunkSizeBytes,
+      totalChunks,
+      uploadedChunks: [],
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.put(
+  "/uploads/:uploadId/chunks/:index",
+  express.raw({ type: "application/octet-stream", limit: "10mb" }),
+  async (req, res, next) => {
+    try {
+      const uploadId = String(req.params.uploadId ?? "");
+      if (!mongoose.isValidObjectId(uploadId)) {
+        return res.status(404).json({ error: { code: "NOT_FOUND", message: "upload not found" } });
+      }
+      const index = Number(req.params.index);
+      if (!Number.isInteger(index) || index < 0) {
+        return res.status(400).json({ error: { code: "INVALID_INPUT", message: "invalid chunk index" } });
+      }
+      const body = req.body as Buffer;
+      if (!Buffer.isBuffer(body) || body.length === 0) {
+        return res.status(400).json({ error: { code: "INVALID_INPUT", message: "chunk body required" } });
+      }
+
+      const file = await File.findById(uploadId);
+      if (!file || file.status === "deleted") {
+        return res.status(404).json({ error: { code: "NOT_FOUND", message: "upload not found" } });
+      }
+      if (file.workspaceId !== req.user!.workspaceId && req.user!.role !== "admin") {
+        return res.status(404).json({ error: { code: "NOT_FOUND", message: "upload not found" } });
+      }
+      if (file.status === "committed") {
+        return res.status(409).json({ error: { code: "ALREADY_COMMITTED", message: "upload already committed" } });
+      }
+
+      const settings = await getSettings();
+      const chunkSizeBytes = file.chunkSizeBytes ?? settings.chunkSizeBytes;
+      const totalChunks = file.totalChunks ?? Math.ceil(file.size / chunkSizeBytes);
+      if (index >= totalChunks || body.length > chunkSizeBytes) {
+        return res.status(400).json({ error: { code: "INVALID_INPUT", message: "chunk index or size out of bounds" } });
+      }
+
+      const existingChunk = file.chunks.find((c) => c.index === index);
+      if (existingChunk) {
+        return res.status(200).json({ chunk: existingChunk, degraded: false });
+      }
+
+      const factor = file.replicationFactor ?? settings.replicationFactor;
+      const quorum = Math.max(1, Math.ceil(factor / 2));
+      const nodes = await StorageNode.find({ status: "healthy" }).sort({ nodeId: 1 });
+      const hash = sha256(body);
+      const deadNodeIds = new Set<string>();
+      const written: { nodeId: string; url: string; sha256: string }[] = [];
+
+      const result = await replicateChunk(
+        nodes,
+        { index, sha256: hash, data: body },
+        factor,
+        quorum,
+        deadNodeIds,
+        written,
+      );
+      if (!result.ok) {
+        await rollbackWrittenChunks(written, deadNodeIds);
+        return res.status(503).json({ error: { code: "QUORUM_FAILED", message: result.message } });
+      }
+
+      const chunkEntry = { index, sha256: hash, size: body.length, nodeIds: result.nodeIds };
+      await File.updateOne(
+        { _id: file._id, status: "uploading", "chunks.index": { $ne: index } },
+        {
+          $push: { chunks: chunkEntry },
+          $set: { uploadExpiresAt: new Date(Date.now() + UPLOAD_TTL_MS) },
+        },
+      );
+
+      res.status(200).json({ chunk: chunkEntry, degraded: result.degraded });
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+app.post("/uploads/:uploadId/complete", async (req, res, next) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.uploadId)) {
+      return res.status(404).json({ error: { code: "NOT_FOUND", message: "upload not found" } });
+    }
+    const parsed = uploadCompleteSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return res.status(400).json({ error: { code: "INVALID_INPUT", message: parsed.error.message } });
+    }
+
+    const file = await File.findById(req.params.uploadId);
+    if (!file || file.status === "deleted") {
+      return res.status(404).json({ error: { code: "NOT_FOUND", message: "upload not found" } });
+    }
+    if (file.workspaceId !== req.user!.workspaceId && req.user!.role !== "admin") {
+      return res.status(404).json({ error: { code: "NOT_FOUND", message: "upload not found" } });
+    }
+    if (file.status === "committed") {
+      return res.status(200).json({ file });
+    }
+
+    const settings = await getSettings();
+    const chunkSizeBytes = file.chunkSizeBytes ?? settings.chunkSizeBytes;
+    const totalChunks = file.totalChunks ?? Math.ceil(file.size / chunkSizeBytes);
+    const sorted = [...file.chunks].sort((a, b) => a.index - b.index);
+    const present = new Set(sorted.map((c) => c.index));
+    const missingChunks: number[] = [];
+    for (let i = 0; i < totalChunks; i++) {
+      if (!present.has(i)) missingChunks.push(i);
+    }
+    if (missingChunks.length > 0) {
+      return res.status(400).json({
+        error: { code: "INCOMPLETE_UPLOAD", message: `missing ${missingChunks.length} chunks` },
+        missingChunks,
+      });
+    }
+    const totalBytes = sorted.reduce((sum, c) => sum + c.size, 0);
+    if (totalBytes !== file.size) {
+      return res.status(400).json({
+        error: { code: "SIZE_MISMATCH", message: `expected ${file.size} bytes, got ${totalBytes}` },
+      });
+    }
+
+    const finalSha256 =
+      parsed.data.sha256 ||
+      file.sha256 ||
+      createHash("sha256").update(sorted.map((c) => c.sha256).join("")).digest("hex");
+
+    const committed = await File.findOneAndUpdate(
+      { _id: file._id, status: "uploading" },
+      {
+        $set: { status: "committed", chunks: sorted, sha256: finalSha256 },
+        $unset: { uploadExpiresAt: 1 },
+      },
+      { new: true },
+    );
+    if (!committed) {
+      const latest = await File.findById(file._id);
+      if (latest?.status === "committed") {
+        return res.status(200).json({ file: latest });
+      }
+      return res.status(409).json({ error: { code: "UPLOAD_EXPIRED", message: "upload no longer active" } });
+    }
+
+    const factor = committed.replicationFactor ?? settings.replicationFactor;
+    await UsageLedger.findOneAndUpdate(
+      { workspaceId: committed.workspaceId, month: currentMonth() },
+      { $inc: { logicalBytes: committed.size, replicatedBytes: committed.size * factor } },
+      { upsert: true },
+    );
+    await indexQueue.add("index-file", { fileId: committed.id, workspaceId: committed.workspaceId });
+    if (sorted.some((c) => c.nodeIds.length < factor)) {
+      await repairQueue.add("repair-under-replicated", { fileId: committed.id });
+    }
+    res.status(201).json({ file: committed });
+  } catch (err) {
+    next(err);
+  }
+});
+
 app.get("/files", async (req, res) => {
   const workspaceId =
     req.user!.role === "admin" && typeof req.query.workspaceId === "string"
       ? req.query.workspaceId
       : req.user!.workspaceId;
-  const files = await File.find({ status: { $ne: "deleted" }, workspaceId }).sort({ createdAt: -1 });
+  const files = await File.find({ status: "committed", workspaceId }).sort({ createdAt: -1 });
   res.json({ files });
 });
 
@@ -626,7 +996,7 @@ app.get("/files/:id/locations", async (req, res) => {
     return res.status(404).json({ error: { code: "NOT_FOUND", message: "file not found" } });
   }
   const file = await File.findById(req.params.id);
-  if (!file || file.status === "deleted") {
+  if (!file || file.status !== "committed") {
     return res.status(404).json({ error: { code: "NOT_FOUND", message: "file not found" } });
   }
   if (file.workspaceId !== req.user!.workspaceId && req.user!.role !== "admin") {
@@ -659,39 +1029,45 @@ app.get("/files/:id/download", async (req, res) => {
     return res.status(404).json({ error: { code: "NOT_FOUND", message: "file not found" } });
   }
   const file = await File.findById(req.params.id);
-  if (!file || file.status === "deleted") {
+  if (!file || file.status !== "committed") {
     return res.status(404).json({ error: { code: "NOT_FOUND", message: "file not found" } });
   }
   if (file.workspaceId !== req.user!.workspaceId && req.user!.role !== "admin") {
     return res.status(404).json({ error: { code: "NOT_FOUND", message: "file not found" } });
   }
-  const nodes = await StorageNode.find({ status: "healthy" });
-  const healthy = new Map(nodes.map((node) => [node.nodeId, node.advertiseUrl]));
+  const nodes = await StorageNode.find({ status: { $in: ["healthy", "draining"] } });
+  const reachable = new Map(nodes.map((node) => [node.nodeId, node]));
   const parts: Buffer[] = [];
   for (const chunk of file.chunks) {
-    const candidateUrls = chunk.nodeIds
-      .map((id) => healthy.get(id))
-      .filter((url): url is string => Boolean(url));
-    if (candidateUrls.length === 0) {
+    const candidates = chunk.nodeIds
+      .map((id) => reachable.get(id))
+      .filter((n): n is NonNullable<typeof n> => Boolean(n))
+      .sort((a, b) => (a.status === "healthy" ? 0 : 1) - (b.status === "healthy" ? 0 : 1));
+    if (candidates.length === 0) {
       return res.status(503).json({
-        error: { code: "NO_REPLICA", message: `no healthy replica for chunk ${chunk.index}` },
+        error: { code: "NO_REPLICA", message: `no reachable replica for chunk ${chunk.index}` },
       });
     }
     let data: Buffer | null = null;
-    for (const url of candidateUrls) {
-      const response = await fetch(`${url}/internal/chunks/${chunk.sha256}`, {
-        headers: internalHeaders(),
-      }).catch(() => null);
-      if (!response?.ok) continue;
-      const buf = Buffer.from(await response.arrayBuffer());
-      if (sha256(buf) === chunk.sha256) {
-        data = buf;
-        break;
+    for (const node of candidates) {
+      try {
+        const response = await fetch(`${node.advertiseUrl}/internal/chunks/${chunk.sha256}`, {
+          headers: internalHeaders(),
+          signal: AbortSignal.timeout(CHUNK_TIMEOUT_MS),
+        });
+        if (!response.ok) continue;
+        const buf = Buffer.from(await response.arrayBuffer());
+        if (sha256(buf) === chunk.sha256) {
+          data = buf;
+          break;
+        }
+      } catch {
+        continue;
       }
     }
     if (!data) {
       return res.status(502).json({
-        error: { code: "READ_FAILED", message: `failed to read chunk ${chunk.index} from any healthy replica` },
+        error: { code: "READ_FAILED", message: `failed to read chunk ${chunk.index} from any reachable replica` },
       });
     }
     parts.push(data);
@@ -1076,6 +1452,23 @@ async function reconcileNodes() {
   }
 }
 
+async function sweepExpiredUploads() {
+  const expired = await File.find({
+    status: "uploading",
+    uploadExpiresAt: { $lte: new Date() },
+  });
+  for (const doc of expired) {
+    const updated = await File.findOneAndUpdate(
+      { _id: doc._id, status: "uploading" },
+      { $set: { status: "deleted" } },
+    );
+    if (updated) {
+      await gcQueue.add("delete-file", { fileId: doc.id });
+      log.info({ fileId: doc.id, chunks: doc.chunks.length }, "expired upload marked deleted, gc enqueued");
+    }
+  }
+}
+
 async function main() {
   await mongoose.connect(process.env.MONGO_URI ?? "mongodb://localhost:27017/dbnodesfs");
   await Promise.all([
@@ -1091,6 +1484,7 @@ async function main() {
   app.listen(port, () => log.info({ port }, "coordinator listening"));
 
   setTimeout(() => void reconcileNodes(), 15_000);
+  setInterval(() => void sweepExpiredUploads(), UPLOAD_SWEEP_INTERVAL_MS);
 
   const HEARTBEAT_TIMEOUT_MS = 30_000;
   setInterval(async () => {
