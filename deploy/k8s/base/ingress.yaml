@@ -1,0 +1,36 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: dbnodesfs-ingress
+  namespace: dbnodesfs
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+    nginx.ingress.kubernetes.io/proxy-body-size: 60m
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - dbnodefs.ssh.net.in
+        - dbnodefs-api.ssh.net.in
+      secretName: dbnodesfs-tls
+  rules:
+    - host: dbnodefs.ssh.net.in
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: web
+                port:
+                  number: 80
+    - host: dbnodefs-api.ssh.net.in
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: coordinator
+                port:
+                  number: 4000

@@ -1,0 +1,84 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: coordinator
+  namespace: dbnodesfs
+spec:
+  selector:
+    app: coordinator
+  ports:
+    - name: http
+      port: 4000
+      targetPort: 4000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: coordinator
+  namespace: dbnodesfs
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: coordinator
+  template:
+    metadata:
+      labels:
+        app: coordinator
+    spec:
+      imagePullSecrets:
+        - name: ecr-registry
+      nodeSelector:
+        role: app
+      containers:
+        - name: coordinator
+          image: dbnodesfs/coordinator:latest
+          ports:
+            - containerPort: 4000
+          envFrom:
+            - configMapRef:
+                name: dbnodesfs-config
+            - secretRef:
+                name: dbnodesfs-secrets
+          env:
+            - name: APP
+              value: "coordinator"
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 4000
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 4000
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: coordinator
+  namespace: dbnodesfs
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: coordinator
+  minReplicas: 2
+  maxReplicas: 4
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 75

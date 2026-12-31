@@ -1,0 +1,20 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: dbnodesfs-config
+  namespace: dbnodesfs
+data:
+  NODE_ENV: "production"
+  LOG_LEVEL: "info"
+  COORDINATOR_PORT: "4000"
+  COORDINATOR_URL: "http://coordinator:4000"
+  EMBEDDER_URL: "http://embedder:8000"
+  EMBEDDING_MODEL: "BAAI/bge-small-en-v1.5"
+  SPARSE_MODEL: "Qdrant/bm25"
+  QDRANT_COLLECTION: "chunks_current"
+  LLM_BASE_URL: "https://generativelanguage.googleapis.com/v1beta/openai"
+  LLM_MODEL: "gemini-2.5-flash"
+  CHUNK_SIZE_BYTES: "4194304"
+  REPLICATION_FACTOR: "2"
+  NODE_HEARTBEAT_INTERVAL_MS: "5000"
+  NODE_HEARTBEAT_TIMEOUT_MS: "15000"

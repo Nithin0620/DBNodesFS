@@ -1,0 +1,137 @@
+- name: Install Kubernetes platform add-ons with Helm
+  hosts: k8s_master
+  become: true
+  become_user: ubuntu
+  vars:
+    aws_region: "ap-southeast-2"
+    letsencrypt_email: "nithin30302@gmail.com"
+
+  tasks:
+    - name: Add Helm repositories
+      shell: |
+        helm repo add aws-ebs-csi-driver https://kubernetes-sigs.github.io/aws-ebs-csi-driver --force-update
+        helm repo add ingress-nginx https://kubernetes.github.io/ingress-nginx --force-update
+        helm repo add jetstack https://charts.jetstack.io --force-update
+        helm repo add external-secrets https://charts.external-secrets.io --force-update
+        helm repo add argo https://argoproj.github.io/argo-helm --force-update
+        helm repo add kedacore https://kedacore.github.io/charts --force-update
+        helm repo update
+
+    - name: Install AWS EBS CSI Driver
+      command: >
+        helm upgrade --install aws-ebs-csi-driver aws-ebs-csi-driver/aws-ebs-csi-driver
+        --namespace kube-system
+        --set controller.replicaCount=1
+        --set controller.nodeSelector.role=app
+        --wait --timeout 5m
+
+    - name: Create default gp3 StorageClass
+      shell: |
+        kubectl apply -f - <<'EOF'
+        apiVersion: storage.k8s.io/v1
+        kind: StorageClass
+        metadata:
+          name: gp3
+          annotations:
+            storageclass.kubernetes.io/is-default-class: "true"
+        provisioner: ebs.csi.aws.com
+        volumeBindingMode: WaitForFirstConsumer
+        allowVolumeExpansion: true
+        parameters:
+          type: gp3
+          encrypted: "true"
+        EOF
+
+    - name: Install NGINX Ingress Controller
+      command: >
+        helm upgrade --install ingress-nginx ingress-nginx/ingress-nginx
+        --namespace ingress-nginx --create-namespace
+        --set controller.hostNetwork=true
+        --set controller.dnsPolicy=ClusterFirstWithHostNet
+        --set controller.service.type=ClusterIP
+        --set controller.nodeSelector.role=app
+        --set controller.ingressClassResource.default=true
+        --set controller.config.proxy-body-size=60m
+        --wait --timeout 5m
+
+    - name: Install cert-manager
+      command: >
+        helm upgrade --install cert-manager jetstack/cert-manager
+        --namespace cert-manager --create-namespace
+        --set crds.enabled=true
+        --set nodeSelector.role=app
+        --set webhook.nodeSelector.role=app
+        --set cainjector.nodeSelector.role=app
+        --wait --timeout 5m
+
+    - name: Create Let's Encrypt ClusterIssuer
+      shell: |
+        kubectl apply -f - <<'EOF'
+        apiVersion: cert-manager.io/v1
+        kind: ClusterIssuer
+        metadata:
+          name: letsencrypt-prod
+        spec:
+          acme:
+            email: "{{ letsencrypt_email }}"
+            server: https://acme-v02.api.letsencrypt.org/directory
+            privateKeySecretRef:
+              name: letsencrypt-prod-key
+            solvers:
+              - http01:
+                  ingress:
+                    ingressClassName: nginx
+        EOF
+
+    - name: Install External Secrets Operator
+      command: >
+        helm upgrade --install external-secrets external-secrets/external-secrets
+        --namespace external-secrets --create-namespace
+        --set installCRDs=true
+        --set nodeSelector.role=app
+        --set webhook.nodeSelector.role=app
+        --set certController.nodeSelector.role=app
+        --wait --timeout 5m
+
+    - name: Create ClusterSecretStore for AWS Secrets Manager
+      shell: |
+        kubectl apply -f - <<'EOF'
+        apiVersion: external-secrets.io/v1
+        kind: ClusterSecretStore
+        metadata:
+          name: aws-secrets-manager
+        spec:
+          provider:
+            aws:
+              service: SecretsManager
+              region: "{{ aws_region }}"
+        EOF
+
+    - name: Install ArgoCD
+      command: >
+        helm upgrade --install argocd argo/argo-cd
+        --namespace argocd --create-namespace
+        --set global.nodeSelector.role=app
+        --set dex.enabled=false
+        --set notifications.enabled=false
+        --set configs.params."server\.insecure"=true
+        --wait --timeout 5m
+
+    - name: Install KEDA
+      command: >
+        helm upgrade --install keda kedacore/keda
+        --namespace keda --create-namespace
+        --set nodeSelector.role=app
+        --wait --timeout 5m
+
+    - name: Fetch ArgoCD initial admin password
+      shell: kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath="{.data.password}" | base64 -d
+      register: argocd_pass
+      changed_when: false
+
+    - name: Show ArgoCD access instructions
+      debug:
+        msg:
+          - "ArgoCD Username: admin"
+          - "ArgoCD Password: {{ argocd_pass.stdout }}"
+          - "Access locally via: ssh -i ~/Desktop/keys/dbnodesfs-key.pem -L 8081:127.0.0.1:8081 ubuntu@{{ ansible_host }} 'kubectl port-forward svc/argocd-server -n argocd 8081:80'"

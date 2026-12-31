@@ -1,0 +1,20 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+images:
+  - name: dbnodesfs/coordinator
+    newName: 830214927666.dkr.ecr.ap-southeast-2.amazonaws.com/dbnodesfs/coordinator
+    newTag: initial
+  - name: dbnodesfs/worker
+    newName: 830214927666.dkr.ecr.ap-southeast-2.amazonaws.com/dbnodesfs/worker
+    newTag: initial
+  - name: dbnodesfs/storage-node
+    newName: 830214927666.dkr.ecr.ap-southeast-2.amazonaws.com/dbnodesfs/storage-node
+    newTag: initial
+  - name: dbnodesfs/embedder
+    newName: 830214927666.dkr.ecr.ap-southeast-2.amazonaws.com/dbnodesfs/embedder
+    newTag: initial
+  - name: dbnodesfs/web
+    newName: 830214927666.dkr.ecr.ap-southeast-2.amazonaws.com/dbnodesfs/web
+    newTag: initial
