@@ -12,9 +12,17 @@ spec:
   destination:
     server: https://kubernetes.default.svc
     namespace: dbnodesfs
+  ignoreDifferences:
+    - group: apps
+      kind: StatefulSet
+      name: storage-node
+      namespace: dbnodesfs
+      jsonPointers:
+        - /spec/replicas
   syncPolicy:
     automated:
       prune: true
       selfHeal: true
     syncOptions:
       - CreateNamespace=true
+      - RespectIgnoreDifferences=true

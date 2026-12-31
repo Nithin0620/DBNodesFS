@@ -85,11 +85,16 @@ When each EC2 joins the cluster, we give it a label:
 - `k8s-master-1` is untainted and gets label: `role=app`
 - `k8s-storage-1`, `k8s-storage-2` get label: `role=storage`
 
-### Step B: StatefulSet + `nodeSelector` + `podAntiAffinity`
-We deploy `storage-node` as a **StatefulSet** (not a normal Deployment) with 2 replicas:
+### Step B: StatefulSet + `nodeSelector` + `topologySpreadConstraints` (`maxSkew: 1`)
+We deploy `storage-node` as a **StatefulSet** (not a normal Deployment):
 1. **`nodeSelector: role=storage`** -> Tells K8s: *"Only put `storage-node` pods on EC2s labeled `role=storage`."*
-2. **`podAntiAffinity` (by hostname)** -> Tells K8s: *"Never put two `storage-node` pods on the same EC2 server."*
-3. **Stable Pod Names & DNS (Headless Service)** -> A StatefulSet names pods `storage-node-0`, `storage-node-1` and gives each a permanent internal address:
+2. **`topologySpreadConstraints` (`maxSkew: 1`, `topologyKey: kubernetes.io/hostname`)** -> Spreads storage pods evenly across your storage EC2s:
+   - `Desired Nodes = 1` -> **1 pod** (`storage-node-0`); Cluster Autoscaler scales AWS ASG down `2 -> 1` EC2 after 3 min idle!
+   - `Desired Nodes = 2` -> **2 pods** (1 on `k8s-storage-1`, 1 on `k8s-storage-2`; Cluster Autoscaler scales AWS ASG `1 -> 2` EC2s!)
+   - `Desired Nodes = 3` -> **3 pods** (2 on one storage EC2 + 1 on the other)
+   - `Desired Nodes = 4` -> **4 pods** (**2 pods on `k8s-storage-1` + 2 pods on `k8s-storage-2`**, each with its own 20 Gi AWS EBS disk!)
+3. **Admin UI Live Scaling (`Desired Nodes`):** `coordinator` has a least-privilege Kubernetes `Role` (`statefulsets/scale` on `storage-node`) so changing **Desired Nodes** in the web Admin dashboard drains excess pods (on scale-down) and directly patches `storage-node` replicas, while ArgoCD's `ignoreDifferences` preserves your live replica count.
+4. **Stable Pod Names & DNS (Headless Service)** -> A StatefulSet names pods `storage-node-0`, `storage-node-1`, `storage-node-2`... and gives each a permanent internal address:
    - `STORAGE_NODE_ID` = `storage-node-0` (matches the pod name)
    - `STORAGE_NODE_ADVERTISE_URL` = `http://storage-node-0.storage-node.dbnodesfs.svc.cluster.local:5001`
 
@@ -116,12 +121,10 @@ flowchart LR
     Disk --> Back["7. storage-node-1 sends heartbeat -> Coordinator marks it healthy!"]
 ```
 
-### What happens when we Scale Up later (on a Paid Plan or by temporarily stopping `ops-1`)?
-1. Increase `storage_max_size` in Terraform and change `replicas: 2` -> `replicas: 3` in Git.
-2. **ArgoCD** applies the change -> Kubernetes creates `storage-node-2`.
-3. Because of `podAntiAffinity`, both existing storage EC2s are full -> `storage-node-2` waits in **`Pending`**.
-4. **Kubernetes Cluster Autoscaler** sees the `Pending` pod -> tells the AWS ASG to increase `desired` from `2` to `3`.
-5. AWS launches `k8s-storage-3` -> `user_data` joins it to K8s -> `storage-node-2` starts and begins heartbeating!
+### How Dynamic Scaling Works Inside the 8-vCPU Limit
+1. **Scale Down (`Desired Nodes = 1`):** In the Admin UI, set `Desired Nodes = 1`. `coordinator` drains `storage-node-1`, queues a repair job, waits 15s, then patches `storage-node` StatefulSet `replicas: 1`. After `k8s-storage-2` sits empty for 3 minutes, **Cluster Autoscaler** scales the AWS ASG from `2 -> 1` EC2!
+2. **Scale Back to 2 (`Desired Nodes = 2`):** `coordinator` patches `replicas: 2` -> `storage-node-1` starts -> **Cluster Autoscaler** scales AWS ASG `1 -> 2` -> `topologySpreadConstraints` places 1 pod per EC2!
+3. **Scale Beyond 2 (`Desired Nodes = 3 or 4`):** AWS ASG stays at `max_size = 2` EC2s (inside AWS Free Plan's 8 vCPUs), while **`topologySpreadConstraints (maxSkew: 1)`** evenly places multiple `storage-node` pods across both storage EC2s (e.g., `4` = 2 pods on `k8s-storage-1` + 2 pods on `k8s-storage-2`, each with its own dedicated 20 Gi EBS volume!).
 
 ### What about Safe Maintenance (Draining a Storage Node)?
 Before intentionally shutting down a storage EC2 for upgrades:

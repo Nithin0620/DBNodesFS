@@ -15,6 +15,7 @@
         helm repo add external-secrets https://charts.external-secrets.io --force-update
         helm repo add argo https://argoproj.github.io/argo-helm --force-update
         helm repo add kedacore https://kedacore.github.io/charts --force-update
+        helm repo add autoscaler https://kubernetes.github.io/autoscaler --force-update
         helm repo update
 
     - name: Install AWS EBS CSI Driver
@@ -122,6 +123,18 @@
         helm upgrade --install keda kedacore/keda
         --namespace keda --create-namespace
         --set nodeSelector.role=app
+        --wait --timeout 5m
+
+    - name: Install Kubernetes Cluster Autoscaler
+      command: >
+        helm upgrade --install cluster-autoscaler autoscaler/cluster-autoscaler
+        --namespace kube-system
+        --set autoDiscovery.clusterName=dbnodesfs
+        --set awsRegion={{ aws_region }}
+        --set nodeSelector.role=app
+        --set extraArgs.scale-down-unneeded-time=3m
+        --set extraArgs.scale-down-delay-after-add=3m
+        --set extraArgs.balance-similar-node-groups=true
         --wait --timeout 5m
 
     - name: Fetch ArgoCD initial admin password

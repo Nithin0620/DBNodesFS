@@ -58,7 +58,7 @@ Create all AWS resources automatically with code—no clicking around in the AWS
 - **EC2 Compute (4 EC2s = 8 vCPUs, AWS Free Plan compatible):**
   - `ops-1` (`c7i-flex.large`, 2 vCPU, 4 GB)
   - `k8s-master-1` (`m7i-flex.large`, 2 vCPU, 8 GB — runs `kubeadm` master + app pods)
-  - **Launch Template + Auto Scaling Group** (`min=2, desired=2, max=2`) for `k8s-storage-1..2` (`t3.small`, 2 vCPU, 2 GB each) with `user_data` ready to auto-join the cluster.
+  - **Launch Template + Auto Scaling Group** (`min=1, desired=2, max=2`) for `k8s-storage-1..2` (`t3.small`, 2 vCPU, 2 GB each) with `user_data` ready to auto-join the cluster.
 - **Output:** Terraform automatically generates a `deploy/infra/ansible/inventory.ini` file with all 4 EC2 IP addresses for Ansible.
 
 ### Done When
@@ -128,9 +128,10 @@ Using **Kustomize** (`base/` + `overlays/prod/`):
   - `coordinator` and `worker` connect to **MongoDB Atlas**, **Managed Cloud Redis**, and **Qdrant Cloud** via `dbnodesfs-secrets` (remember to allow `k8s-master-1`'s IP in MongoDB Atlas Network Access).
 - **Storage Nodes (`StatefulSet`, `replicas: 2`, Headless Service `storage-node`):**
   - `nodeSelector: role=storage`
-  - `podAntiAffinity` by hostname (guarantees **1 pod per storage EC2**)
+  - `topologySpreadConstraints` (`maxSkew: 1` by hostname) — spreads pods evenly across storage EC2s (`1` -> 1 pod + ASG shrinks to 1 EC2; `2` -> 1 pod per EC2; `4` -> 2 pods per EC2!)
   - `volumeClaimTemplates`: 20 GB EBS `gp3` mounted at `/data`
   - Env: `STORAGE_NODE_ID=$(POD_NAME)`, `STORAGE_NODE_ADVERTISE_URL=http://$(POD_NAME).storage-node.dbnodesfs.svc.cluster.local:5001`
+  - Admin UI **`Desired Nodes`** scales `storage-node` StatefulSet directly via `coordinator`'s least-privilege RBAC `Role` (with ArgoCD `ignoreDifferences` on `/spec/replicas`).
 - **App Services (`Deployments` pinned to `role=app` on `k8s-master-1`):**
   - `coordinator` (`replicas: 2`, readiness/liveness on `/health`, HPA 2–4)
   - `worker` (`replicas: 1`, KEDA ScaledObject 1–3 on Redis BullMQ queue)

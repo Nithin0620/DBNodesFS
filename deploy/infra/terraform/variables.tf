@@ -39,7 +39,7 @@ variable "storage_instance_type" {
 
 variable "storage_min_size" {
   type    = number
-  default = 2
+  default = 1
 }
 
 variable "storage_desired_capacity" {

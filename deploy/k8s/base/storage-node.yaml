@@ -32,13 +32,13 @@ spec:
         - name: ecr-registry
       nodeSelector:
         role: storage
-      affinity:
-        podAntiAffinity:
-          requiredDuringSchedulingIgnoredDuringExecution:
-            - labelSelector:
-                matchLabels:
-                  app: storage-node
-              topologyKey: kubernetes.io/hostname
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels:
+              app: storage-node
       containers:
         - name: storage-node
           image: dbnodesfs/storage-node:latest

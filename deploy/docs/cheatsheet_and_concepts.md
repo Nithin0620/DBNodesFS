@@ -27,10 +27,12 @@ Never log into a live server to edit code or overwrite a `:latest` Docker image.
 - **Deployment:** For *stateless* apps (`coordinator`, `worker`, `web`, `embedder`). Pods are interchangeable—if one dies, K8s makes a random new name like `coordinator-7d8f9b-x2k9p`.
 - **StatefulSet:** For *stateful* apps that care about identity and disk (`storage-node`). Pods get predictable names (`storage-node-0`, `storage-node-1`) and keep their own dedicated EBS hard drives even if restarted on another EC2. *(MongoDB Atlas, Cloud Redis, and Qdrant Cloud are managed externally so they don't need K8s StatefulSets.)*
 
-### Pod Anti-Affinity & Node Selector
+### Topology Spread Constraints & Node Selector
 - **`nodeSelector`:** "Put this pod ONLY on servers with sticker `role=storage`."
-- **`podAntiAffinity`:** "Never put two copies of this pod on the same physical/EC2 server."
-Together, they guarantee your 2 chunk replicas live on **2 different EC2 servers**.
+- **`topologySpreadConstraints` (`maxSkew: 1`):** "Spread pods as evenly as possible across all storage EC2s!"
+  - `Desired = 1` -> 1 pod (Cluster Autoscaler scales AWS ASG down to 1 EC2).
+  - `Desired = 2` -> 1 pod on each of the 2 storage EC2s.
+  - `Desired = 4` -> 2 pods on `k8s-storage-1` + 2 pods on `k8s-storage-2` (still fits inside AWS Free Plan's 8 vCPUs!).
 
 ### AWS ASG vs. Kubernetes Cluster Autoscaler
 - **AWS ASG (Auto Scaling Group):** Keeps a target number of EC2s alive (e.g., `desired = 2`). If 1 crashes, AWS automatically launches a replacement.

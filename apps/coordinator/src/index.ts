@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { request as httpsRequest } from "node:https";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { QdrantClient } from "@qdrant/js-client-rest";
@@ -978,6 +980,54 @@ function killNode(nodeId: string) {
   log.info({ nodeId }, "killed storage node");
 }
 
+function scaleK8sStorageNodes(replicas: number): Promise<void> {
+  const host = process.env.KUBERNETES_SERVICE_HOST;
+  const port = process.env.KUBERNETES_SERVICE_PORT ?? "443";
+  if (!host) return Promise.resolve();
+  const saDir = "/var/run/secrets/kubernetes.io/serviceaccount";
+  const token = readFileSync(`${saDir}/token`, "utf8").trim();
+  const ca = readFileSync(`${saDir}/ca.crt`);
+  const ns = readFileSync(`${saDir}/namespace`, "utf8").trim();
+  const body = JSON.stringify({ spec: { replicas } });
+
+  return new Promise((resolve) => {
+    const req = httpsRequest(
+      {
+        host,
+        port,
+        ca,
+        method: "PATCH",
+        path: `/apis/apps/v1/namespaces/${ns}/statefulsets/storage-node/scale`,
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/merge-patch+json",
+          "Content-Length": Buffer.byteLength(body),
+        },
+      },
+      (res) => {
+        let data = "";
+        res.on("data", (chunk) => {
+          data += chunk;
+        });
+        res.on("end", () => {
+          if ((res.statusCode ?? 500) >= 300) {
+            log.warn({ status: res.statusCode, body: data, replicas }, "failed to scale k8s storage-node");
+          } else {
+            log.info({ replicas }, "scaled k8s storage-node statefulset");
+          }
+          resolve();
+        });
+      },
+    );
+    req.on("error", (err) => {
+      log.warn({ err: err.message, replicas }, "k8s scale request failed");
+      resolve();
+    });
+    req.write(body);
+    req.end();
+  });
+}
+
 async function reconcileNodes() {
   const settings = await getSettings();
   const desired = settings.desiredNodeCount;
@@ -985,6 +1035,25 @@ async function reconcileNodes() {
   const activeNodes = await StorageNode.find({ status: { $in: ["healthy", "draining"] } }).sort({ nodeId: 1 });
   const healthyNodes = activeNodes.filter((n) => n.status === "healthy");
   const current = healthyNodes.length;
+
+  if (process.env.KUBERNETES_SERVICE_HOST) {
+    if (current < desired) {
+      const draining = activeNodes.filter((n) => n.status === "draining").slice(0, desired - current);
+      for (const node of draining) {
+        await StorageNode.updateOne({ nodeId: node.nodeId }, { $set: { status: "healthy" } });
+      }
+      await scaleK8sStorageNodes(desired);
+    } else if (current > desired) {
+      const excess = healthyNodes.slice(desired);
+      for (const node of excess) {
+        await StorageNode.updateOne({ nodeId: node.nodeId }, { $set: { status: "draining" } });
+        await repairQueue.add("repair-node", { nodeId: node.nodeId });
+        log.info({ nodeId: node.nodeId }, "node set to draining, repair enqueued");
+      }
+      setTimeout(() => void scaleK8sStorageNodes(desired), 15_000);
+    }
+    return;
+  }
 
   if (current < desired) {
     const activeIds = new Set(activeNodes.map((n) => n.nodeId));
