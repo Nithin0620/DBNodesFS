@@ -129,12 +129,14 @@
       command: >
         helm upgrade --install cluster-autoscaler autoscaler/cluster-autoscaler
         --namespace kube-system
+        --set image.tag=v1.32.1
         --set autoDiscovery.clusterName=dbnodesfs
         --set awsRegion={{ aws_region }}
         --set nodeSelector.role=app
         --set extraArgs.scale-down-unneeded-time=3m
         --set extraArgs.scale-down-delay-after-add=3m
         --set extraArgs.balance-similar-node-groups=true
+        --set extraArgs.skip-nodes-with-system-pods=false
         --wait --timeout 5m
 
     - name: Fetch ArgoCD initial admin password

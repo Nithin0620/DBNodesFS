@@ -26,10 +26,21 @@
       command: "{{ join_cmd.stdout }} --node-name={{ inventory_hostname }}"
       when: not kubelet_conf.stat.exists
 
-    - name: Label worker node on master
+    - name: Fetch EC2 instance ID and AZ from IMDSv2
+      shell: |
+        TOKEN=$(curl -sX PUT "http://169.254.169.254/latest/api/token" -H "X-aws-ec2-metadata-token-ttl-seconds: 60")
+        ID=$(curl -sH "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/instance-id)
+        AZ=$(curl -sH "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/placement/availability-zone)
+        echo "aws:///$AZ/$ID"
+      register: provider_id
+      changed_when: false
+
+    - name: Label worker node and set AWS providerID on master
       delegate_to: "{{ groups['k8s_master'][0] }}"
       become_user: ubuntu
-      command: kubectl label node {{ inventory_hostname }} role={{ node_role | default('storage') }} --overwrite
+      shell: |
+        kubectl label node {{ inventory_hostname }} role={{ node_role | default('storage') }} --overwrite
+        kubectl patch node {{ inventory_hostname }} -p '{"spec":{"providerID":"{{ provider_id.stdout }}"}}'
       retries: 10
       delay: 6
       register: label_result

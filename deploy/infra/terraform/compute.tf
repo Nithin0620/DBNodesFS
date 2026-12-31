@@ -57,11 +57,44 @@ locals {
   storage_user_data = <<-EOF
     #!/bin/bash
     set -eux
-    if ! command -v aws >/dev/null 2>&1; then
-      apt-get update -y && apt-get install -y awscli
-    fi
+    swapoff -a
+    sed -i '/ swap / s/^/#/' /etc/fstab
+    cat <<MOD >/etc/modules-load.d/k8s.conf
+    overlay
+    br_netfilter
+    MOD
+    modprobe overlay
+    modprobe br_netfilter
+    cat <<SYS >/etc/sysctl.d/k8s.conf
+    net.bridge.bridge-nf-call-iptables  = 1
+    net.bridge.bridge-nf-call-ip6tables = 1
+    net.ipv4.ip_forward                 = 1
+    SYS
+    sysctl --system
+    apt-get update -y
+    apt-get install -y apt-transport-https ca-certificates curl gnupg unzip containerd prometheus-node-exporter
+    mkdir -p /etc/containerd
+    containerd config default > /etc/containerd/config.toml
+    sed -i 's/SystemdCgroup = false/SystemdCgroup = true/' /etc/containerd/config.toml
+    systemctl enable --now containerd prometheus-node-exporter
+    mkdir -p /etc/apt/keyrings
+    curl -fsSL https://pkgs.k8s.io/core:/stable:/v1.32/deb/Release.key | gpg --dearmor --yes -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+    echo "deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/v1.32/deb/ /" > /etc/apt/sources.list.d/kubernetes.list
+    apt-get update -y
+    apt-get install -y kubelet kubeadm kubectl
+    apt-mark hold kubelet kubeadm kubectl
+    curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o /tmp/awscliv2.zip
+    unzip -qo /tmp/awscliv2.zip -d /tmp
+    /tmp/aws/install --update
+    rm -rf /tmp/aws /tmp/awscliv2.zip
+    TOKEN=$(curl -sX PUT "http://169.254.169.254/latest/api/token" -H "X-aws-ec2-metadata-token-ttl-seconds: 60")
+    INSTANCE_ID=$(curl -sH "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/instance-id)
+    AZ=$(curl -sH "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/placement/availability-zone)
+    echo "KUBELET_EXTRA_ARGS=\"--node-labels=role=storage --provider-id=aws:///$AZ/$INSTANCE_ID\"" > /etc/default/kubelet
+    systemctl daemon-reload
+    systemctl enable kubelet
     JOIN_CMD=$(aws ssm get-parameter --region ${var.aws_region} --name "/${var.project_name}/kubeadm-join" --with-decryption --query "Parameter.Value" --output text 2>/dev/null || true)
-    if [ -n "$JOIN_CMD" ] && command -v kubeadm >/dev/null 2>&1; then
+    if [ -n "$JOIN_CMD" ]; then
       eval "$JOIN_CMD"
     fi
   EOF
