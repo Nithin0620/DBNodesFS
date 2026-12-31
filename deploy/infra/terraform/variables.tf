@@ -29,11 +29,6 @@ variable "ops_instance_type" {
 
 variable "master_instance_type" {
   type    = string
-  default = "c7i-flex.large"
-}
-
-variable "app_instance_type" {
-  type    = string
   default = "m7i-flex.large"
 }
 
@@ -44,17 +39,17 @@ variable "storage_instance_type" {
 
 variable "storage_min_size" {
   type    = number
-  default = 3
+  default = 2
 }
 
 variable "storage_desired_capacity" {
   type    = number
-  default = 3
+  default = 2
 }
 
 variable "storage_max_size" {
   type    = number
-  default = 6
+  default = 2
 }
 
 variable "use_spot_workers" {

@@ -40,7 +40,7 @@ Using your existing Dockerfiles:
 
 ### Zero-Downtime Releases & Rollbacks
 - **Rolling Update (Default for `coordinator`, `worker`, `web`):** Kubernetes starts a new pod, waits until `GET /health` returns `200 OK` (readiness probe), routes traffic to it, and *then* stops the old pod. Users never see an error.
-- **Rolling Update for `storage-node` (StatefulSet):** Kubernetes updates **one storage pod at a time** (`storage-node-2` -> wait until healthy -> `storage-node-1` -> wait -> `storage-node-0`), so at least 2 of 3 replicas are *always* online during an upgrade!
+- **Rolling Update for `storage-node` (StatefulSet):** Kubernetes updates **one storage pod at a time** (`storage-node-1` -> wait until healthy -> `storage-node-0`), so at least 1 replica is *always* online during an upgrade!
 - **Instant Rollback:** If a release breaks something, just run `git revert` on the tag commit (or click **Rollback** in ArgoCD) and Kubernetes switches back to the previous ECR image in seconds.
 
 ---
@@ -87,7 +87,7 @@ flowchart LR
 Because DBNodesFS splits work across many services, **Distributed Tracing (OpenTelemetry + Tempo)** is a superpower here. A single `trace_id` follows one upload through every hop:
 
 1. `web` sends `POST /files?filename=notes.pdf` -> `coordinator`
-2. `coordinator` splits file into SHA-256 chunks and sends parallel `PUT /internal/chunks/:sha256` to `storage-node-0`, `storage-node-1`, `storage-node-2`
+2. `coordinator` splits file into SHA-256 chunks and sends parallel `PUT /internal/chunks/:sha256` to `storage-node-0` and `storage-node-1`
 3. `coordinator` saves manifest in **MongoDB Atlas** and pushes an index job to **Managed Cloud Redis** (BullMQ)
 4. `worker` picks up the job, extracts text, and calls `embedder` (`POST /embed`)
 5. `worker` upserts dense + sparse vectors into **Qdrant Cloud**
@@ -99,7 +99,7 @@ In **Grafana Tempo**, you click one upload and see a waterfall chart showing the
 ## Part 3: Must-Have Grafana Dashboards & Alerts for DBNodesFS
 
 ### 4 Dashboards to Build in Grafana
-1. **Cluster & EC2 Health:** CPU, RAM, Network, and **Disk Space per EC2** (especially `/data` on `k8s-storage-1..3`).
+1. **Cluster & EC2 Health:** CPU, RAM, Network, and **Disk Space per EC2** (especially `/data` on `k8s-storage-1..2`).
 2. **DBNodesFS Storage Health:** Count of `healthy` / `draining` / `down` nodes, chunk PUT/GET latency, failed chunk writes, repair job count.
 3. **AI Indexing Pipeline:** BullMQ waiting/active/failed jobs (exposed from `worker`), `embedder` inference latency, and outbound Atlas / Cloud Redis / Qdrant Cloud latency from OTel traces.
 4. **API & Errors (RED Metrics):** Requests per second, Error rate (4xx/5xx), and p95 Duration on `coordinator`.
@@ -108,7 +108,7 @@ In **Grafana Tempo**, you click one upload and see a waterfall chart showing the
 
 | Alert Name | Trigger Condition | Why It Matters |
 | :--- | :--- | :--- |
-| `StorageNodeDown` | Any `storage-node` pod NotReady or heartbeat missing > 30s | Redundancy dropped (e.g., 3 -> 2 replicas); verify ASG replaces EC2 |
+| `StorageNodeDown` | Any `storage-node` pod NotReady or heartbeat missing > 30s | Redundancy dropped (2 -> 1 replica); verify ASG replaces EC2 |
 | `StorageDiskAlmostFull` | `/data` EBS volume usage > 80% on any storage EC2 | Uploads will start failing soon; scale EBS or add a 4th storage node |
 | `BullMQJobsFailing` | `failed` job count increases in Redis | Text extraction, embedder, or Qdrant upsert is broken |
 | `EmbedderHighMemory` | `embedder` container RAM > 85% of limit | Python ML model is close to OOM-kill |

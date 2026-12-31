@@ -10,7 +10,7 @@ This is your **8-phase step-by-step checklist** to build the entire DevOps archi
 | :---: | :--- | :--- | :--- |
 | **0** | AWS Account, IAM & Repo Prep | AWS Console, GitHub, Route53/Cloudflare | 30 min |
 | **1** | Infrastructure as Code (Create Servers) | Terraform, AWS VPC/EC2/ASG/ECR/Secrets Manager | 2–3 hrs |
-| **2** | Server Setup & K8s Install | Ansible, `k3s` or `kubeadm`, Docker | 2–3 hrs |
+| **2** | Server Setup & K8s Install | Ansible, `kubeadm`, Calico, Docker | 2–3 hrs |
 | **3** | Kubernetes Platform Add-ons | Helm, EBS CSI, Ingress, cert-manager, ESO, ArgoCD, KEDA | 2 hrs |
 | **4** | Deploy DBNodesFS via GitOps | Kustomize/Helm, StatefulSets, NetworkPolicies, ArgoCD | 2–3 hrs |
 | **5** | CI Pipeline & Security Scanning | Jenkins, Gitleaks, Docker Buildx, Trivy, AWS ECR | 2–3 hrs |
@@ -55,15 +55,14 @@ Create all AWS resources automatically with code—no clicking around in the AWS
   - `k8s-node-role`: pull from ECR, manage EBS volumes (EBS CSI), read Secrets Manager (ESO), scale ASG (Cluster Autoscaler).
 - **AWS ECR Repositories (5 repos):** `dbnodesfs/coordinator`, `dbnodesfs/worker`, `dbnodesfs/storage-node`, `dbnodesfs/embedder`, `dbnodesfs/web`.
 - **AWS Secrets Manager:** Create secret `dbnodesfs/prod` with `AUTH_SECRET`, `API_TOKEN`, `MONGO_URI` (Atlas), `REDIS_URL` (Managed Redis), `QDRANT_URL` & `QDRANT_API_KEY` (Qdrant Cloud), `GOOGLE_CLIENT_ID`, `ADMIN_EMAIL`.
-- **EC2 Compute:**
-  - `ops-1` (`t3.medium`)
-  - `k8s-master-1` (`t3.medium` for `kubeadm`)
-  - `k8s-app-1` (`t3.medium` Spot)
-  - **Launch Template + Auto Scaling Group** (`min=3, desired=3, max=6`) for `k8s-storage-1..3` (`t3.small` Spot) with `user_data` ready to auto-join the cluster.
-- **Output:** Terraform automatically generates an `inventory.ini` file with all EC2 IP addresses for Ansible.
+- **EC2 Compute (4 EC2s = 8 vCPUs, AWS Free Plan compatible):**
+  - `ops-1` (`c7i-flex.large`, 2 vCPU, 4 GB)
+  - `k8s-master-1` (`m7i-flex.large`, 2 vCPU, 8 GB — runs `kubeadm` master + app pods)
+  - **Launch Template + Auto Scaling Group** (`min=2, desired=2, max=2`) for `k8s-storage-1..2` (`t3.small`, 2 vCPU, 2 GB each) with `user_data` ready to auto-join the cluster.
+- **Output:** Terraform automatically generates a `deploy/infra/ansible/inventory.ini` file with all 4 EC2 IP addresses for Ansible.
 
 ### Done When
-- `terraform apply` finishes cleanly and shows all 6 EC2 IPs and 5 ECR URLs.
+- `terraform apply` finishes cleanly and shows all 4 EC2 IPs and 5 ECR URLs.
 - You can SSH into `ops-1` and `k8s-master-1`.
 
 ---
@@ -74,24 +73,23 @@ Create all AWS resources automatically with code—no clicking around in the AWS
 Turn blank Ubuntu EC2 servers into a working multi-node Kubernetes cluster + an Ops server with one Ansible command.
 
 ### What You Build (`deploy/infra/ansible/`)
-1. **`common.yml` (all EC2s):** Update OS, set timezone, enable UFW firewall, install `node_exporter` (for Prometheus hardware monitoring), disable swap (if using `kubeadm`).
+1. **`common.yml` (all EC2s):** Update OS, set timezone, enable UFW firewall, install `node_exporter` (for Prometheus hardware monitoring), disable swap on K8s nodes (add 2 GB swap on `ops-1` as a build safety cushion).
 2. **`k8s-master.yml` (`k8s-master-1`):**
-   - Install `k3s` server (or `kubeadm init` + Calico CNI).
-   - Save the cluster join token/command into **AWS SSM Parameter Store** so new storage EC2s can auto-join later.
-3. **`k8s-workers.yml` (`k8s-app-1` & `k8s-storage-1..3`):**
-   - Join each EC2 to `k8s-master-1`.
-   - Label `k8s-app-1` as `role=app`.
-   - Label `k8s-storage-1..3` as `role=storage`.
+   - Run `kubeadm init` + install **Calico CNI**.
+   - Untaint `k8s-master-1` and label it `role=app` so stateless DBNodesFS apps can use its 8 GB RAM.
+   - Save the `kubeadm join` command into **AWS SSM Parameter Store** (`/dbnodesfs/kubeadm-join`) and set a daily CronJob to refresh it so ASG replacements always auto-join.
+3. **`k8s-workers.yml` (`k8s-storage-1..2`):**
+   - Join each storage EC2 to `k8s-master-1`.
+   - Label `k8s-storage-1..2` as `role=storage`.
 4. **`ops.yml` (`ops-1`):**
    - Install Docker & Docker Compose.
    - Start **Jenkins** container (with Docker CLI, Trivy, Gitleaks, AWS CLI, pnpm/Node 22).
    - Prepare folder `/opt/monitoring` for Grafana/Prometheus/Loki/Tempo (started in Phase 7).
 
 ### Done When
-- Running `kubectl get nodes --show-labels` on `k8s-master-1` shows **5 Ready nodes**:
-  - `k8s-master-1` (`control-plane`)
-  - `k8s-app-1` (`role=app`)
-  - `k8s-storage-1`, `k8s-storage-2`, `k8s-storage-3` (`role=storage`)
+- Running `kubectl get nodes --show-labels` on `k8s-master-1` shows **3 Ready nodes**:
+  - `k8s-master-1` (`control-plane`, `role=app`)
+  - `k8s-storage-1`, `k8s-storage-2` (`role=storage`)
 - Jenkins UI opens in your browser at `http://<ops-1-ip>:8080`.
 
 ---
@@ -127,15 +125,15 @@ Using **Kustomize** (`base/` + `overlays/prod/`):
 - **`ConfigMap`:** Non-secret env vars (`CHUNK_SIZE_BYTES`, `REPLICATION_FACTOR`, `EMBEDDING_MODEL`, etc.).
 - **`ExternalSecret`:** Pulls `dbnodesfs/prod` from AWS Secrets Manager -> creates K8s `Secret` `dbnodesfs-secrets`.
 - **Managed Databases (External — no K8s StatefulSets needed!):**
-  - `coordinator` and `worker` connect to **MongoDB Atlas**, **Managed Cloud Redis**, and **Qdrant Cloud** via `dbnodesfs-secrets` (remember to allow `k8s-app-1`'s IP in MongoDB Atlas Network Access).
-- **Storage Nodes (`StatefulSet`, `replicas: 3`, Headless Service `storage-node`):**
+  - `coordinator` and `worker` connect to **MongoDB Atlas**, **Managed Cloud Redis**, and **Qdrant Cloud** via `dbnodesfs-secrets` (remember to allow `k8s-master-1`'s IP in MongoDB Atlas Network Access).
+- **Storage Nodes (`StatefulSet`, `replicas: 2`, Headless Service `storage-node`):**
   - `nodeSelector: role=storage`
   - `podAntiAffinity` by hostname (guarantees **1 pod per storage EC2**)
   - `volumeClaimTemplates`: 20 GB EBS `gp3` mounted at `/data`
   - Env: `STORAGE_NODE_ID=$(POD_NAME)`, `STORAGE_NODE_ADVERTISE_URL=http://$(POD_NAME).storage-node.dbnodesfs.svc.cluster.local:5001`
-- **App Services (`Deployments` pinned to `role=app`):**
-  - `coordinator` (`replicas: 2`, readiness/liveness on `/health`, HPA 2–5)
-  - `worker` (`replicas: 1`, KEDA ScaledObject 1–5 on Redis BullMQ queue)
+- **App Services (`Deployments` pinned to `role=app` on `k8s-master-1`):**
+  - `coordinator` (`replicas: 2`, readiness/liveness on `/health`, HPA 2–4)
+  - `worker` (`replicas: 1`, KEDA ScaledObject 1–3 on Redis BullMQ queue)
   - `embedder` (`replicas: 1`, `memory: 2Gi–3Gi`, startupProbe for ML model download)
   - `web` (`replicas: 2`, Nginx serving React bundle)
 - **Ingress:** Routes `app.yourdomain.com` -> `web` and `api.yourdomain.com` -> `coordinator` (with `proxy-body-size: 60m` for 50 MB file uploads).
@@ -143,8 +141,8 @@ Using **Kustomize** (`base/` + `overlays/prod/`):
 
 ### Done When
 - ArgoCD shows status **Synced & Healthy** (all green!).
-- `kubectl get pods -n dbnodesfs -o wide` proves `storage-node-0`, `1`, `2` are running on **3 different EC2 servers**.
-- `curl https://api.yourdomain.com/nodes` lists all 3 healthy storage nodes!
+- `kubectl get pods -n dbnodesfs -o wide` proves `storage-node-0` and `storage-node-1` are running on **2 different EC2 servers**.
+- `curl https://api.yourdomain.com/nodes` lists both healthy storage nodes!
 
 ---
 
@@ -222,15 +220,15 @@ See the health of every EC2 server, container, database, and file upload in one 
 Prove your DevOps system actually survives real disasters!
 
 ### Steps
-1. **Automated Backups (Velero):** Install Velero pointing to an S3 bucket (`dbnodesfs-backups`) with a nightly schedule backing up namespace `dbnodesfs` + EBS snapshots.
-2. **Scale-Up Test:** Change `storage-node` replicas from `3` -> `4` in Git -> watch ArgoCD create `storage-node-3` -> Cluster Autoscaler triggers AWS ASG -> a 4th EC2 boots, joins K8s, and appears as `healthy` in DBNodesFS Admin UI! (Then scale back to `3`.)
-3. **Chaos Test (Kill a Storage Server!):**
-   - Upload a test file.
-   - Go to AWS Console and **Terminate `k8s-storage-3`**!
+1. **Automated Backups (Velero):** Install Velero pointing to an S3 bucket (`dbnodesfs-backups`) with a nightly schedule backing up namespace `dbnodesfs` + `storage-node` EBS snapshots.
+2. **Chaos Test (Kill a Storage Server!):**
+   - Upload a test file (`REPLICATION_FACTOR=2`, so chunks are stored on both `k8s-storage-1` and `k8s-storage-2`).
+   - Go to AWS Console and **Terminate `k8s-storage-2`**!
    - Watch what happens:
-     1. Alertmanager sends you a *"Storage node down"* alert.
-     2. Download the file -> **still works** (served from `storage-node-0` and `1` with SHA-256 verification!).
-     3. Within ~2–3 minutes, AWS ASG launches a brand-new EC2 -> auto-joins K8s -> `storage-node-2` starts up with its EBS volume -> turns `healthy` again!
+     1. Alertmanager sends you a *"Storage node down"* alert from `ops-1`.
+     2. Download the file -> **still works** (served from `storage-node-0` with SHA-256 verification!).
+     3. Within ~2–3 minutes, AWS ASG (`min=2, desired=2`) launches a brand-new EC2 -> auto-joins K8s via `/dbnodesfs/kubeadm-join` -> `storage-node-1` starts up with its EBS volume -> turns `healthy` again!
+3. *(Optional Scale-Up Test inside 8 vCPU cap)*: Stop `ops-1` temporarily (freeing 2 vCPUs), bump `storage_max_size=3` and `replicas: 3` -> watch Cluster Autoscaler trigger AWS ASG to launch a 3rd storage EC2 automatically -> then scale back to `2` and start `ops-1`.
 
 ### Done When
 - Your cluster survives a live EC2 termination with **zero data loss and zero manual intervention**.

@@ -10,7 +10,7 @@ Everything here is written in **simple, everyday language** so you can study the
 
 Start from the top and read in order:
 
-1. **[designplan.md](./designplan.md)** — The big picture: how our 6 EC2 servers are arranged, how Kubernetes puts 1 storage node on each EC2, how failed EC2s auto-heal, and how networking + secrets work.
+1. **[designplan.md](./designplan.md)** — The big picture: how our 4 EC2 servers (8 vCPU AWS Free Plan) are arranged, how Kubernetes puts 1 storage node on each storage EC2, how failed EC2s auto-heal, and how networking + secrets work.
 2. **[phases_plan.md](./phases_plan.md)** — The step-by-step build roadmap (Phases 0 to 8): what to build first, which tools to use in each phase, and how to test that each phase actually works.
 3. **[cicd_and_monitoring.md](./cicd_and_monitoring.md)** — Deep dive into how code moves from `git push` -> Jenkins -> AWS ECR -> ArgoCD -> Kubernetes, and how OpenTelemetry + Grafana watch everything.
 4. **[cheatsheet_and_concepts.md](./cheatsheet_and_concepts.md)** — Easy explanations of every DevOps concept and tool used here (great for studying and interviews), plus a quick command cheat sheet and AWS cost-saving tips.
@@ -45,10 +45,9 @@ Start from the top and read in order:
 
 ## Core Strategy Summary
 
-We use the **Clean Separation** layout (6 EC2 servers total):
+We use the **Clean Separation (AWS Free Plan 8-vCPU)** layout (4 EC2 servers total = 8 vCPUs, 16 GB RAM):
 
-- **1 Ops Server (`ops-1`)**: Runs **Jenkins + Monitoring (Grafana stack)** together, safely outside Kubernetes.
-- **1 K8s Master (`k8s-master-1`)**: Clean Kubernetes control plane + ArgoCD + Ingress + Secrets Operator.
-- **1 K8s App Worker (`k8s-app-1`)**: Runs `coordinator`, `worker`, `embedder`, and `web`.
-- **3 K8s Storage Workers (`k8s-storage-1..3` in an AWS ASG)**: Each EC2 runs **exactly 1 `storage-node` pod** with its own EBS disk.
+- **1 Ops Server (`ops-1`, `c7i-flex.large`, 4 GB)**: Runs **Jenkins + Monitoring (Grafana stack)** together, safely outside Kubernetes.
+- **1 K8s Master + App Server (`k8s-master-1`, `m7i-flex.large`, 8 GB)**: Runs `kubeadm` control plane + ArgoCD + Ingress + ESO + DBNodesFS stateless apps (`coordinator`, `worker`, `embedder`, `web`).
+- **2 K8s Storage Workers (`k8s-storage-1..2` in an AWS ASG, `t3.small`, 2 GB each)**: Each EC2 runs **exactly 1 `storage-node` pod** with its own EBS disk (`REPLICATION_FACTOR=2`).
 - **Managed Cloud Data Services (outside EC2)**: **MongoDB Atlas**, **Managed Cloud Redis**, and **Qdrant Cloud** — so database data survives `terraform destroy` and saves RAM on our EC2s!
