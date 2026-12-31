@@ -20,4 +20,4 @@ COPY --from=build /app ./
 
 ENV APP=coordinator
 
-CMD ["sh", "-c", "node apps/$APP/dist/index.js"]
+CMD ["sh", "-c", "node --import ./packages/shared/dist/telemetry.js apps/$APP/dist/index.js"]

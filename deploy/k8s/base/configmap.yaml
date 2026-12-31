@@ -18,3 +18,4 @@ data:
   REPLICATION_FACTOR: "2"
   NODE_HEARTBEAT_INTERVAL_MS: "5000"
   NODE_HEARTBEAT_TIMEOUT_MS: "15000"
+  OTEL_EXPORTER_OTLP_ENDPOINT: "http://otel-collector.monitoring.svc.cluster.local:4318"
