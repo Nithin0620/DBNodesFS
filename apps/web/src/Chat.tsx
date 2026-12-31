@@ -248,7 +248,7 @@ function FormattedAnswer({
   flushList("list-end");
 
   return (
-    <div style={{ fontSize: 14, color: "var(--color-charcoal-copy)", display: "flex", flexDirection: "column", gap: 10 }}>
+    <div style={{ fontSize: 14, color: "var(--color-charcoal-copy)", display: "flex", flexDirection: "column", gap: 10, overflowWrap: "anywhere" }}>
       {blocks}
     </div>
   );
@@ -383,7 +383,9 @@ export default function Chat({ files }: { files: FileRecord[] }) {
   const [activeSession, setActiveSession] = useState<ChatSession | null>(null);
   const [selectedFileIds, setSelectedFileIds] = useState<string[]>([]);
   const [showFileScope, setShowFileScope] = useState(false);
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarOpen, setSidebarOpen] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth >= 768 : true,
+  );
   const [draft, setDraft] = useState("");
   const [pendingUserText, setPendingUserText] = useState("");
   const [streamingText, setStreamingText] = useState("");
@@ -407,6 +409,7 @@ export default function Chat({ files }: { files: FileRecord[] }) {
   async function openSession(id: string) {
     setError("");
     setLoadingSession(true);
+    if (window.innerWidth < 768) setSidebarOpen(false);
     try {
       const { session } = await getChatSession(id);
       setActiveSession(session);
@@ -447,6 +450,7 @@ export default function Chat({ files }: { files: FileRecord[] }) {
     setSelectedFileIds([]);
     setError("");
     setRenamingId(null);
+    if (window.innerWidth < 768) setSidebarOpen(false);
     sessionStorage.removeItem(ACTIVE_SESSION_KEY);
     textareaRef.current?.focus();
   }
@@ -558,28 +562,11 @@ export default function Chat({ files }: { files: FileRecord[] }) {
   const validSelectedCount = selectedFileIds.filter((id) => files.some((f) => f._id === id)).length;
 
   return (
-    <div
-      style={{
-        display: "flex",
-        height: "calc(100vh - 255px)",
-        minHeight: 540,
-        background: "var(--c-surface)",
-        border: "1px solid var(--c-border)",
-        borderRadius: "var(--r-xl)",
-        overflow: "hidden",
-      }}
-    >
+    <div className="chat-shell">
       {sidebarOpen && (
-        <aside
-          style={{
-            width: 260,
-            flexShrink: 0,
-            background: "var(--c-neutral)",
-            borderRight: "1px solid var(--c-border)",
-            display: "flex",
-            flexDirection: "column",
-          }}
-        >
+        <>
+        <div className="chat-backdrop" onClick={() => setSidebarOpen(false)} />
+        <aside className="chat-sidebar">
           <div style={{ padding: 12, borderBottom: "1px solid var(--color-drafting-line)" }}>
             <button
               type="button"
@@ -721,17 +708,19 @@ export default function Chat({ files }: { files: FileRecord[] }) {
             )}
           </div>
         </aside>
+        </>
       )}
 
       <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>
         <div
           style={{
-            padding: "10px 16px",
+            padding: "10px 14px",
             borderBottom: "1px solid var(--color-drafting-line)",
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
-            gap: 12,
+            flexWrap: "wrap",
+            gap: 8,
             background: "var(--c-surface)",
           }}
         >
@@ -846,7 +835,7 @@ export default function Chat({ files }: { files: FileRecord[] }) {
           </div>
         )}
 
-        <div style={{ flex: 1, overflowY: "auto", padding: "24px 20px 16px" }}>
+        <div className="chat-messages">
           <div
             style={{
               maxWidth: 740,
@@ -1024,13 +1013,7 @@ export default function Chat({ files }: { files: FileRecord[] }) {
           </div>
         </div>
 
-        <div
-          style={{
-            padding: "12px 20px 14px",
-            borderTop: "1px solid var(--color-drafting-line)",
-            background: "var(--c-surface)",
-          }}
-        >
+        <div className="chat-composer-wrap">
           <div style={{ maxWidth: 740, margin: "0 auto", width: "100%" }}>
             <div
               style={{

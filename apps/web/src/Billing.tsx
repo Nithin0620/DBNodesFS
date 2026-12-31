@@ -74,7 +74,7 @@ export default function Billing() {
         </div>
       )}
 
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: 16 }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(160px, 100%), 1fr))", gap: 16 }}>
         <Metric
           label="Active Billing"
           value={isPayg ? "Pay-As-You-Go" : plan.name}
@@ -97,7 +97,7 @@ export default function Billing() {
         />
       </div>
 
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 16 }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(220px, 100%), 1fr))", gap: 16 }}>
         {(["free", "pro", "scale"] as const).map((pid) => {
           const p = plans[pid];
           const active = !isPayg && subscription.planId === pid;

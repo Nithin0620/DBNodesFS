@@ -1,0 +1,31 @@
+groups:
+  - name: dbnodesfs
+    rules:
+      - alert: HighDiskUsage
+        expr: (1 - (node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"})) * 100 > 80
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Disk usage above 80% on {{ $labels.instance }}"
+      - alert: PodCrashLooping
+        expr: rate(kube_pod_container_status_restarts_total{namespace="dbnodesfs"}[5m]) > 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "DBNodesFS pod restarting: {{ $labels.pod }}"
+      - alert: StorageNodeNotReady
+        expr: kube_pod_status_ready{namespace="dbnodesfs",pod=~"storage-node-.*",condition="true"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Storage node pod not ready: {{ $labels.pod }}"
+      - alert: K8sNodeNotReady
+        expr: kube_node_status_condition{condition="Ready",status="true"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Kubernetes node NotReady: {{ $labels.node }}"

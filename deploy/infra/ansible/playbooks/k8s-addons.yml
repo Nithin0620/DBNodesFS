@@ -116,6 +116,8 @@
         --set dex.enabled=false
         --set notifications.enabled=false
         --set configs.params."server\.insecure"=true
+        --set server.service.type=NodePort
+        --set server.service.nodePortHttp=30080
         --wait --timeout 5m
 
     - name: Install KEDA

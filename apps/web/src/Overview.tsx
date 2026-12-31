@@ -76,7 +76,7 @@ export default function Overview({
 
       <div style={{
         display: "grid",
-        gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
+        gridTemplateColumns: "repeat(auto-fit, minmax(min(150px, 100%), 1fr))",
         gap: 16,
       }}>
         <StatCard label="Files" value={String(files.length)} />
@@ -105,7 +105,7 @@ export default function Overview({
         <p style={{ fontSize: 13, color: "var(--c-secondary)", marginBottom: 16 }}>
           Drag and drop a file here, or pick one from your computer (max 50 MB).
         </p>
-        <div style={{ display: "inline-flex", alignItems: "center", gap: 10 }}>
+        <div style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", flexWrap: "wrap", gap: 10 }}>
           <select
             value={replicationFactor ?? ""}
             onChange={(e) => setReplicationFactor(e.target.value ? Number(e.target.value) : undefined)}
@@ -192,13 +192,14 @@ export default function Overview({
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "space-between",
+                  gap: 12,
                   padding: "10px 12px",
                   borderRadius: "var(--r-md)",
                   background: "var(--c-neutral)",
                   fontSize: 14,
                 }}
               >
-                <div style={{ minWidth: 0 }}>
+                <div style={{ minWidth: 0, flex: 1 }}>
                   <div style={{ fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                     {f.filename}
                   </div>
@@ -206,7 +207,7 @@ export default function Overview({
                     {formatBytes(f.size)} · {f.chunks?.length ?? 0} chunks · {f.indexStatus}
                   </div>
                 </div>
-                <span style={{ fontSize: 12, color: "var(--c-secondary)" }}>
+                <span style={{ fontSize: 12, color: "var(--c-secondary)", flexShrink: 0, whiteSpace: "nowrap" }}>
                   {new Date(f.createdAt).toLocaleDateString()}
                 </span>
               </div>

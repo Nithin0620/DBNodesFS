@@ -123,7 +123,7 @@ export default function Files() {
           </p>
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+        <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
           <select
             value={replicationFactor ?? ""}
             onChange={(e) => setReplicationFactor(e.target.value ? Number(e.target.value) : undefined)}
@@ -199,7 +199,8 @@ export default function Files() {
             No files yet. Click "+ Upload File" to store your first file.
           </p>
         ) : (
-          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 14 }}>
+          <div className="table-scroll">
+          <table style={{ width: "100%", minWidth: 640, borderCollapse: "collapse", fontSize: 14 }}>
             <thead>
               <tr style={{ borderBottom: "1px solid var(--c-border)", textAlign: "left", color: "var(--c-secondary)", fontSize: 12 }}>
                 <th style={{ padding: "12px 16px", fontWeight: 500 }}>Name</th>
@@ -253,6 +254,7 @@ export default function Files() {
               ))}
             </tbody>
           </table>
+          </div>
         )}
       </div>
 
@@ -267,16 +269,16 @@ export default function Files() {
           borderRadius: "var(--r-lg)",
           padding: 24,
         }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 16 }}>
-            <div>
-              <h2 style={{ fontSize: 17, fontWeight: 600, marginBottom: 4 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: 12, marginBottom: 16 }}>
+            <div style={{ minWidth: 0, flex: 1 }}>
+              <h2 style={{ fontSize: 17, fontWeight: 600, marginBottom: 4, overflowWrap: "anywhere" }}>
                 Storage Map — {locations.file.filename}
               </h2>
-              <p style={{ fontSize: 12, color: "var(--c-secondary)", fontFamily: "var(--f-mono)" }}>
+              <p style={{ fontSize: 12, color: "var(--c-secondary)", fontFamily: "var(--f-mono)", overflowWrap: "anywhere" }}>
                 SHA-256: {locations.file.sha256.slice(0, 16)}... · Target replication: {locations.replicationFactor}x
               </p>
             </div>
-            <button onClick={() => setLocations(null)} style={actionBtn}>
+            <button onClick={() => setLocations(null)} style={{ ...actionBtn, flexShrink: 0 }}>
               Close
             </button>
           </div>

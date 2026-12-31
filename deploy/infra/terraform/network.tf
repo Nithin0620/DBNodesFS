@@ -138,6 +138,14 @@ resource "aws_security_group" "k8s_master" {
   }
 
   ingress {
+    description = "ArgoCD"
+    from_port   = 30080
+    to_port     = 30080
+    protocol    = "tcp"
+    cidr_blocks = [var.my_ip_cidr]
+  }
+
+  ingress {
     description = "Internal VPC"
     from_port   = 0
     to_port     = 0

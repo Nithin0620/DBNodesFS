@@ -4,356 +4,48 @@
   vars:
     grafana_admin_user: "admin"
     grafana_admin_password: "dbnodesfs-admin"
+    monitoring_config_dir: "{{ playbook_dir }}/../../../config"
 
   tasks:
-    - name: Create monitoring directories
+    - name: Create monitoring directory
       file:
-        path: "{{ item }}"
+        path: /opt/monitoring
         state: directory
         owner: ubuntu
         group: ubuntu
         mode: "0755"
+
+    - name: Copy monitoring service configs
+      copy:
+        src: "{{ monitoring_config_dir }}/{{ item }}"
+        dest: "/opt/monitoring/{{ item }}"
+        owner: ubuntu
+        group: ubuntu
+        mode: "0644"
       loop:
-        - /opt/monitoring
-        - /opt/monitoring/grafana/provisioning/datasources
-        - /opt/monitoring/grafana/provisioning/dashboards
-        - /opt/monitoring/grafana/dashboards
+        - prometheus.yml
+        - alerts.yml
+        - alertmanager.yml
+        - loki.yml
+        - tempo.yml
+        - docker-compose.yml
 
-    - name: Write Prometheus config
+    - name: Copy Grafana provisioning and dashboards
       copy:
-        dest: /opt/monitoring/prometheus.yml
+        src: "{{ monitoring_config_dir }}/grafana"
+        dest: /opt/monitoring/
         owner: ubuntu
         group: ubuntu
-        content: |
-          global:
-            scrape_interval: 15s
-            evaluation_interval: 15s
-          alerting:
-            alertmanagers:
-              - static_configs:
-                  - targets: ["alertmanager:9093"]
-          rule_files:
-            - /etc/prometheus/alerts.yml
-          scrape_configs:
-            - job_name: prometheus
-              static_configs:
-                - targets: ["localhost:9090"]
-            - job_name: ops-node
-              static_configs:
-                - targets: ["host.docker.internal:9100"]
-                  labels:
-                    node: ops-1
-
-    - name: Write Prometheus alert rules
-      copy:
-        dest: /opt/monitoring/alerts.yml
-        owner: ubuntu
-        group: ubuntu
-        content: |
-          groups:
-            - name: dbnodesfs
-              rules:
-                - alert: HighDiskUsage
-                  expr: (1 - (node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"})) * 100 > 80
-                  for: 2m
-                  labels:
-                    severity: warning
-                  annotations:
-                    summary: "Disk usage above 80% on {{ '{{' }} $labels.instance {{ '}}' }}"
-                - alert: PodCrashLooping
-                  expr: rate(kube_pod_container_status_restarts_total{namespace="dbnodesfs"}[5m]) > 0
-                  for: 2m
-                  labels:
-                    severity: critical
-                  annotations:
-                    summary: "DBNodesFS pod restarting: {{ '{{' }} $labels.pod {{ '}}' }}"
-                - alert: StorageNodeNotReady
-                  expr: kube_pod_status_ready{namespace="dbnodesfs",pod=~"storage-node-.*",condition="true"} == 0
-                  for: 1m
-                  labels:
-                    severity: critical
-                  annotations:
-                    summary: "Storage node pod not ready: {{ '{{' }} $labels.pod {{ '}}' }}"
-                - alert: K8sNodeNotReady
-                  expr: kube_node_status_condition{condition="Ready",status="true"} == 0
-                  for: 1m
-                  labels:
-                    severity: critical
-                  annotations:
-                    summary: "Kubernetes node NotReady: {{ '{{' }} $labels.node {{ '}}' }}"
-
-    - name: Write Alertmanager config
-      copy:
-        dest: /opt/monitoring/alertmanager.yml
-        owner: ubuntu
-        group: ubuntu
-        content: |
-          route:
-            receiver: default
-            group_wait: 30s
-            group_interval: 5m
-            repeat_interval: 4h
-          receivers:
-            - name: default
-
-    - name: Write Loki config
-      copy:
-        dest: /opt/monitoring/loki.yml
-        owner: ubuntu
-        group: ubuntu
-        content: |
-          auth_enabled: false
-          server:
-            http_listen_port: 3100
-          common:
-            instance_addr: 127.0.0.1
-            path_prefix: /loki
-            storage:
-              filesystem:
-                chunks_directory: /loki/chunks
-                rules_directory: /loki/rules
-            replication_factor: 1
-            ring:
-              kvstore:
-                store: inmemory
-          schema_config:
-            configs:
-              - from: 2024-01-01
-                store: tsdb
-                object_store: filesystem
-                schema: v13
-                index:
-                  prefix: index_
-                  period: 24h
-          limits_config:
-            allow_structured_metadata: true
-            retention_period: 72h
-          compactor:
-            working_directory: /loki/compactor
-            retention_enabled: true
-            delete_request_store: filesystem
-
-    - name: Write Tempo config
-      copy:
-        dest: /opt/monitoring/tempo.yml
-        owner: ubuntu
-        group: ubuntu
-        content: |
-          server:
-            http_listen_port: 3200
-          distributor:
-            receivers:
-              otlp:
-                protocols:
-                  grpc:
-                    endpoint: 0.0.0.0:4317
-                  http:
-                    endpoint: 0.0.0.0:4318
-          storage:
-            trace:
-              backend: local
-              wal:
-                path: /var/tempo/wal
-              local:
-                path: /var/tempo/blocks
-          compactor:
-            compaction:
-              block_retention: 72h
-
-    - name: Write Grafana datasources provisioning
-      copy:
-        dest: /opt/monitoring/grafana/provisioning/datasources/datasources.yml
-        owner: ubuntu
-        group: ubuntu
-        content: |
-          apiVersion: 1
-          datasources:
-            - name: Prometheus
-              type: prometheus
-              uid: prometheus
-              access: proxy
-              url: http://prometheus:9090
-              isDefault: true
-            - name: Loki
-              type: loki
-              uid: loki
-              access: proxy
-              url: http://loki:3100
-            - name: Tempo
-              type: tempo
-              uid: tempo
-              access: proxy
-              url: http://tempo:3200
-              jsonData:
-                tracesToLogsV2:
-                  datasourceUid: loki
-
-    - name: Write Grafana dashboard provider
-      copy:
-        dest: /opt/monitoring/grafana/provisioning/dashboards/dashboards.yml
-        owner: ubuntu
-        group: ubuntu
-        content: |
-          apiVersion: 1
-          providers:
-            - name: DBNodesFS
-              folder: DBNodesFS
-              type: file
-              options:
-                path: /var/lib/grafana/dashboards
-
-    - name: Write DBNodesFS overview Grafana dashboard
-      copy:
-        dest: /opt/monitoring/grafana/dashboards/dbnodesfs-overview.json
-        owner: ubuntu
-        group: ubuntu
-        content: |
-          {
-            "uid": "dbnodesfs-overview",
-            "title": "DBNodesFS Cluster & Storage Overview",
-            "timezone": "browser",
-            "schemaVersion": 39,
-            "refresh": "15s",
-            "panels": [
-              {
-                "id": 1,
-                "type": "timeseries",
-                "title": "EC2 CPU Usage (%)",
-                "datasource": { "type": "prometheus", "uid": "prometheus" },
-                "gridPos": { "x": 0, "y": 0, "w": 12, "h": 8 },
-                "targets": [
-                  { "expr": "100 - (avg by (instance, node) (rate(node_cpu_seconds_total{mode=\"idle\"}[2m])) * 100)", "legendFormat": "{{ '{{' }} node {{ '}}' }} {{ '{{' }} instance {{ '}}' }}" }
-                ]
-              },
-              {
-                "id": 2,
-                "type": "timeseries",
-                "title": "EC2 Memory Used (%)",
-                "datasource": { "type": "prometheus", "uid": "prometheus" },
-                "gridPos": { "x": 12, "y": 0, "w": 12, "h": 8 },
-                "targets": [
-                  { "expr": "(1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)) * 100", "legendFormat": "{{ '{{' }} node {{ '}}' }} {{ '{{' }} instance {{ '}}' }}" }
-                ]
-              },
-              {
-                "id": 3,
-                "type": "gauge",
-                "title": "EC2 Root Disk Used (%)",
-                "datasource": { "type": "prometheus", "uid": "prometheus" },
-                "gridPos": { "x": 0, "y": 8, "w": 12, "h": 7 },
-                "targets": [
-                  { "expr": "(1 - (node_filesystem_avail_bytes{mountpoint=\"/\"} / node_filesystem_size_bytes{mountpoint=\"/\"})) * 100", "legendFormat": "{{ '{{' }} node {{ '}}' }} {{ '{{' }} instance {{ '}}' }}" }
-                ]
-              },
-              {
-                "id": 4,
-                "type": "stat",
-                "title": "DBNodesFS Ready Pods",
-                "datasource": { "type": "prometheus", "uid": "prometheus" },
-                "gridPos": { "x": 12, "y": 8, "w": 12, "h": 7 },
-                "targets": [
-                  { "expr": "sum(kube_pod_status_ready{namespace=\"dbnodesfs\",condition=\"true\"})", "legendFormat": "Ready Pods" }
-                ]
-              },
-              {
-                "id": 5,
-                "type": "logs",
-                "title": "DBNodesFS Live Logs (Loki)",
-                "datasource": { "type": "loki", "uid": "loki" },
-                "gridPos": { "x": 0, "y": 15, "w": 24, "h": 10 },
-                "targets": [
-                  { "expr": "{service_namespace=\"dbnodesfs\"}" }
-                ]
-              }
-            ]
-          }
-
-    - name: Write monitoring docker-compose.yml
-      copy:
-        dest: /opt/monitoring/docker-compose.yml
-        owner: ubuntu
-        group: ubuntu
-        content: |
-          services:
-            prometheus:
-              image: prom/prometheus:v2.55.1
-              container_name: prometheus
-              restart: unless-stopped
-              command:
-                - "--config.file=/etc/prometheus/prometheus.yml"
-                - "--storage.tsdb.retention.time=3d"
-                - "--web.enable-remote-write-receiver"
-              ports:
-                - "9090:9090"
-              extra_hosts:
-                - "host.docker.internal:host-gateway"
-              volumes:
-                - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
-                - ./alerts.yml:/etc/prometheus/alerts.yml:ro
-                - prom_data:/prometheus
-              mem_limit: 512m
-
-            alertmanager:
-              image: prom/alertmanager:v0.27.0
-              container_name: alertmanager
-              restart: unless-stopped
-              ports:
-                - "9093:9093"
-              volumes:
-                - ./alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
-              mem_limit: 128m
-
-            loki:
-              image: grafana/loki:3.3.2
-              container_name: loki
-              restart: unless-stopped
-              command: -config.file=/etc/loki/loki.yml
-              ports:
-                - "3100:3100"
-              volumes:
-                - ./loki.yml:/etc/loki/loki.yml:ro
-                - loki_data:/loki
-              mem_limit: 384m
-
-            tempo:
-              image: grafana/tempo:2.6.1
-              container_name: tempo
-              restart: unless-stopped
-              command: -config.file=/etc/tempo/tempo.yml
-              ports:
-                - "3200:3200"
-                - "4317:4317"
-                - "4318:4318"
-              volumes:
-                - ./tempo.yml:/etc/tempo/tempo.yml:ro
-                - tempo_data:/var/tempo
-              mem_limit: 384m
-
-            grafana:
-              image: grafana/grafana:11.4.0
-              container_name: grafana
-              restart: unless-stopped
-              ports:
-                - "3000:3000"
-              environment:
-                GF_SECURITY_ADMIN_USER: "{{ grafana_admin_user }}"
-                GF_SECURITY_ADMIN_PASSWORD: "{{ grafana_admin_password }}"
-              volumes:
-                - ./grafana/provisioning:/etc/grafana/provisioning:ro
-                - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
-                - grafana_data:/var/lib/grafana
-              mem_limit: 384m
-
-          volumes:
-            prom_data:
-            loki_data:
-            tempo_data:
-            grafana_data:
+        directory_mode: "0755"
+        mode: "0644"
 
     - name: Start monitoring stack
       command: docker compose up -d
       args:
         chdir: /opt/monitoring
+      environment:
+        GF_SECURITY_ADMIN_USER: "{{ grafana_admin_user }}"
+        GF_SECURITY_ADMIN_PASSWORD: "{{ grafana_admin_password }}"
 
     - name: Show Grafana access details
       debug:

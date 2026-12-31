@@ -58,6 +58,8 @@ function StatusBadge({ status }: { status: StorageNode["status"] }) {
       background: bg,
       color,
       border: "1px solid var(--c-border)",
+      flexShrink: 0,
+      whiteSpace: "nowrap",
     }}>
       <span style={{ width: 6, height: 6, borderRadius: "var(--r-full)", background: color }} />
       {status}
@@ -210,7 +212,7 @@ export default function Admin() {
       {subTab === "billing" ? (
         <div style={{ display: "flex", flexDirection: "column", gap: 24 }}>
           {billingOverview && (
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 16 }}>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(160px, 100%), 1fr))", gap: 16 }}>
               <SummaryCard label="Monthly Recurring (MRR)" value={`$${billingOverview.mrrUsd.toFixed(2)}`} />
               <SummaryCard label="PAYG Accrued" value={`$${billingOverview.paygAccruedUsd.toFixed(2)}`} />
               <SummaryCard
@@ -230,7 +232,8 @@ export default function Admin() {
             <div style={{ padding: "14px 18px", borderBottom: "1px solid var(--c-border)", fontWeight: 600, fontSize: 15 }}>
               Users &amp; Subscriptions
             </div>
-            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+            <div className="table-scroll">
+            <table style={{ width: "100%", minWidth: 640, borderCollapse: "collapse", fontSize: 13 }}>
               <thead>
                 <tr style={{ borderBottom: "1px solid var(--c-border)", textAlign: "left", color: "var(--c-secondary)", fontSize: 12 }}>
                   <th style={{ padding: "10px 16px" }}>User</th>
@@ -299,6 +302,7 @@ export default function Admin() {
                 ))}
               </tbody>
             </table>
+            </div>
           </div>
 
           {billingOverview && billingOverview.recentEvents.length > 0 && (
@@ -316,10 +320,13 @@ export default function Admin() {
                     style={{
                       display: "flex",
                       justifyContent: "space-between",
+                      flexWrap: "wrap",
+                      gap: 6,
                       fontSize: 13,
                       padding: "8px 10px",
                       borderRadius: "var(--r-sm)",
                       background: "var(--c-neutral)",
+                      wordBreak: "break-word",
                     }}
                   >
                     <span>
@@ -338,7 +345,7 @@ export default function Admin() {
         <>
       <div style={{
         display: "grid",
-        gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
+        gridTemplateColumns: "repeat(auto-fit, minmax(min(160px, 100%), 1fr))",
         gap: 16,
       }}>
         <SummaryCard label="Healthy Nodes" value={`${healthyCount} / ${nodes.length}`} />
@@ -364,7 +371,7 @@ export default function Admin() {
         ) : (
           <div style={{
             display: "grid",
-            gridTemplateColumns: "repeat(auto-fit, minmax(290px, 1fr))",
+            gridTemplateColumns: "repeat(auto-fit, minmax(min(290px, 100%), 1fr))",
             gap: 16,
           }}>
             {nodes.map((node) => {
@@ -381,14 +388,27 @@ export default function Admin() {
                     display: "flex",
                     flexDirection: "column",
                     gap: 14,
+                    minWidth: 0,
+                    overflow: "hidden",
                   }}
                 >
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                    <div>
-                      <div style={{ fontFamily: "var(--f-mono)", fontSize: 15, fontWeight: 600 }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12 }}>
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div style={{ fontFamily: "var(--f-mono)", fontSize: 15, fontWeight: 600, overflowWrap: "anywhere" }}>
                         {node.nodeId}
                       </div>
-                      <div style={{ fontFamily: "var(--f-mono)", fontSize: 11, color: "var(--c-secondary)" }}>
+                      <div
+                        title={node.advertiseUrl}
+                        style={{
+                          fontFamily: "var(--f-mono)",
+                          fontSize: 11,
+                          lineHeight: "16px",
+                          color: "var(--c-secondary)",
+                          overflowWrap: "anywhere",
+                          wordBreak: "break-word",
+                          marginTop: 2,
+                        }}
+                      >
                         {node.advertiseUrl}
                       </div>
                     </div>
@@ -399,6 +419,8 @@ export default function Admin() {
                     <div style={{
                       display: "flex",
                       justifyContent: "space-between",
+                      flexWrap: "wrap",
+                      gap: 6,
                       fontSize: 12,
                       color: "var(--c-secondary)",
                       marginBottom: 6,
@@ -425,6 +447,8 @@ export default function Admin() {
                     display: "flex",
                     justifyContent: "space-between",
                     alignItems: "center",
+                    flexWrap: "wrap",
+                    gap: 8,
                     fontSize: 12,
                     color: "var(--c-secondary)",
                     borderTop: "1px solid var(--c-border)",
@@ -472,6 +496,7 @@ export default function Admin() {
         border: "1px solid var(--c-border)",
         borderRadius: "var(--r-lg)",
         padding: 24,
+        width: "100%",
         maxWidth: 520,
       }}>
         <h2 style={{ fontSize: 16, fontWeight: 600, marginBottom: 16 }}>Cluster Settings</h2>

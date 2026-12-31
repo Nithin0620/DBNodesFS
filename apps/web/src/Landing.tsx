@@ -138,12 +138,13 @@ export default function Landing({
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
+        textAlign: "center",
         gap: 8,
         borderBottom: "1px solid rgba(15,15,15,0.12)",
       }}>
         <span
           className="anim-pulse-dot"
-          style={{ width: 7, height: 7, borderRadius: "999px", background: "var(--color-ux-black)" }}
+          style={{ width: 7, height: 7, borderRadius: "999px", background: "var(--color-ux-black)", flexShrink: 0 }}
         />
         <span>Content-addressed chunk replication · Hybrid Qdrant AI retrieval · Live node visibility</span>
       </div>
@@ -157,41 +158,32 @@ export default function Landing({
         backdropFilter: "blur(8px)",
         borderBottom: "1px solid var(--color-drafting-line)",
       }}>
-        <div style={{
-          maxWidth: 1024,
-          margin: "0 auto",
-          padding: "0 24px",
-          height: 64,
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 16,
-        }}>
-          <a href="/" style={{ textDecoration: "none" }}>
+        <div className="landing-header-inner">
+          <a href="/" style={{ textDecoration: "none", flexShrink: 0 }}>
             <BrandLogo />
           </a>
 
-          <nav style={{ display: "flex", alignItems: "center", gap: 24, fontSize: 14, color: "var(--color-slate-muted)" }}>
-            <a href="#simulator" style={{ color: "inherit", textDecoration: "none" }}>Live Simulator</a>
-            <a href="#how-it-works" style={{ color: "inherit", textDecoration: "none" }}>How it works</a>
-            <a href="#pricing" style={{ color: "inherit", textDecoration: "none" }}>Pricing</a>
+          <nav className="landing-nav">
+            <a href="#simulator" style={{ color: "inherit", textDecoration: "none", whiteSpace: "nowrap" }}>Live Simulator</a>
+            <a href="#how-it-works" style={{ color: "inherit", textDecoration: "none", whiteSpace: "nowrap" }}>How it works</a>
+            <a href="#pricing" style={{ color: "inherit", textDecoration: "none", whiteSpace: "nowrap" }}>Pricing</a>
           </nav>
 
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          <div className="landing-actions">
             {user ? (
               <>
-                <span style={{ fontSize: 13, color: "var(--color-slate-muted)" }}>{user.name}</span>
+                <span className="landing-user-name" style={{ fontSize: 13, color: "var(--color-slate-muted)" }}>{user.name}</span>
                 <button
                   onClick={onOpenDashboard}
                   className="ux-btn-primary"
-                  style={{ height: 36, padding: "0 14px", fontSize: 13 }}
+                  style={{ height: 36, padding: "0 14px", fontSize: 13, whiteSpace: "nowrap" }}
                 >
-                  Open Dashboard →
+                  Dashboard →
                 </button>
                 <button
                   onClick={onSignOut}
                   className="ux-btn-secondary"
-                  style={{ height: 36, padding: "0 12px", fontSize: 13 }}
+                  style={{ height: 36, padding: "0 12px", fontSize: 13, whiteSpace: "nowrap" }}
                 >
                   Sign out
                 </button>
@@ -207,6 +199,7 @@ export default function Landing({
                   display: "inline-flex",
                   alignItems: "center",
                   textDecoration: "none",
+                  whiteSpace: "nowrap",
                 }}
               >
                 Sign in with Google
@@ -217,7 +210,7 @@ export default function Landing({
       </header>
 
       {/* Hero + Overlapping Product Previews over faint drafting grid */}
-      <section className="bg-drafting-grid" style={{ borderBottom: "1px solid var(--color-drafting-line)", padding: "64px 24px 72px" }}>
+      <section className="bg-drafting-grid landing-hero" style={{ borderBottom: "1px solid var(--color-drafting-line)" }}>
         <div style={{ maxWidth: 1024, margin: "0 auto" }}>
           <div className="anim-fade-up" style={{ textAlign: "center", maxWidth: 740, margin: "0 auto 48px" }}>
             <div style={{
@@ -323,6 +316,9 @@ export default function Landing({
                   <div style={{
                     display: "inline-flex",
                     alignItems: "center",
+                    justifyContent: "center",
+                    flexWrap: "wrap",
+                    maxWidth: "100%",
                     gap: 12,
                     padding: 8,
                     borderRadius: "var(--r-lg)",
@@ -363,7 +359,7 @@ export default function Landing({
           <div id="simulator" style={{ position: "relative", paddingTop: 8 }}>
             <div style={{
               display: "grid",
-              gridTemplateColumns: "repeat(auto-fit, minmax(310px, 1fr))",
+              gridTemplateColumns: "repeat(auto-fit, minmax(min(300px, 100%), 1fr))",
               gap: 20,
               alignItems: "start",
             }}>
@@ -374,6 +370,7 @@ export default function Landing({
                 borderRadius: "var(--r-lg)",
                 boxShadow: "0 14px 36px rgba(15,15,15,0.08)",
                 overflow: "hidden",
+                minWidth: 0,
               }}>
                 <div style={{
                   padding: "12px 16px",
@@ -382,6 +379,8 @@ export default function Landing({
                   display: "flex",
                   justifyContent: "space-between",
                   alignItems: "center",
+                  flexWrap: "wrap",
+                  gap: 8,
                 }}>
                   <span style={{ fontSize: 13, fontWeight: 600 }}>Interactive Cluster Simulator</span>
                   <span style={{
@@ -540,6 +539,7 @@ export default function Landing({
                   borderRadius: "var(--r-lg)",
                   boxShadow: "0 14px 36px rgba(15,15,15,0.06)",
                   overflow: "hidden",
+                  minWidth: 0,
                 }}
               >
                 <div style={{
@@ -549,6 +549,8 @@ export default function Landing({
                   display: "flex",
                   justifyContent: "space-between",
                   alignItems: "center",
+                  flexWrap: "wrap",
+                  gap: 8,
                 }}>
                   <span style={{ fontSize: 13, fontWeight: 600 }}>Hybrid AI Search &amp; Citations</span>
                   <span style={{ fontSize: 11, fontFamily: "var(--f-mono)", color: "var(--color-slate-muted)" }}>
@@ -631,11 +633,11 @@ export default function Landing({
       </section>
 
       {/* 3-step How It Works */}
-      <section id="how-it-works" style={{ background: "var(--color-soft-canvas)", padding: "64px 24px" }}>
+      <section id="how-it-works" className="landing-section" style={{ background: "var(--color-soft-canvas)" }}>
         <div style={{ maxWidth: 1024, margin: "0 auto" }}>
           <h2 style={{
             fontFamily: "var(--f-display)",
-            fontSize: 32,
+            fontSize: "clamp(24px, 4vw, 32px)",
             fontWeight: 600,
             letterSpacing: "-0.02em",
             marginBottom: 8,
@@ -648,7 +650,7 @@ export default function Landing({
 
           <div style={{
             display: "grid",
-            gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))",
+            gridTemplateColumns: "repeat(auto-fit, minmax(min(260px, 100%), 1fr))",
             gap: 20,
           }}>
             {[
@@ -703,11 +705,11 @@ export default function Landing({
       </section>
 
       {/* Pricing & Dynamic PAYG Calculator */}
-      <section id="pricing" style={{ background: "var(--color-paper-white)", borderTop: "1px solid var(--color-drafting-line)", padding: "64px 24px" }}>
+      <section id="pricing" className="landing-section" style={{ background: "var(--color-paper-white)", borderTop: "1px solid var(--color-drafting-line)" }}>
         <div style={{ maxWidth: 1024, margin: "0 auto" }}>
           <h2 style={{
             fontFamily: "var(--f-display)",
-            fontSize: 32,
+            fontSize: "clamp(24px, 4vw, 32px)",
             fontWeight: 600,
             letterSpacing: "-0.02em",
             marginBottom: 8,
@@ -720,7 +722,7 @@ export default function Landing({
 
           <div style={{
             display: "grid",
-            gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
+            gridTemplateColumns: "repeat(auto-fit, minmax(min(220px, 100%), 1fr))",
             gap: 16,
             marginBottom: 24,
           }}>
@@ -758,7 +760,7 @@ export default function Landing({
             borderRadius: "var(--r-lg)",
             padding: 24,
             display: "grid",
-            gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))",
+            gridTemplateColumns: "repeat(auto-fit, minmax(min(240px, 100%), 1fr))",
             gap: 24,
             alignItems: "center",
           }}>

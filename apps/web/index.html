@@ -54,6 +54,7 @@
 
       html {
         scroll-behavior: smooth;
+        overflow-x: clip;
       }
 
       body {
@@ -62,6 +63,7 @@
         font-family: var(--f-sans);
         font-size: 15px;
         line-height: 22px;
+        overflow-x: clip;
         -webkit-font-smoothing: antialiased;
         -moz-osx-font-smoothing: grayscale;
       }
@@ -317,7 +319,141 @@
         background-size: 100% 100%, cover;
       }
 
+      .table-scroll {
+        width: 100%;
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+      }
+
+      .app-header-inner {
+        max-width: 1080px;
+        margin: 0 auto;
+        padding: 0 24px;
+        min-height: 64px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+      }
+
+      .app-brand-nav {
+        display: flex;
+        align-items: center;
+        gap: 24px;
+        min-width: 0;
+      }
+
+      .app-nav {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .app-user-bar {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        flex-shrink: 0;
+      }
+
+      .app-main {
+        flex: 1;
+        width: 100%;
+        max-width: 1080px;
+        margin: 0 auto;
+        padding: 32px 24px 48px;
+      }
+
+      .landing-header-inner {
+        max-width: 1024px;
+        margin: 0 auto;
+        padding: 0 24px;
+        min-height: 64px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+      }
+
+      .landing-nav {
+        display: flex;
+        align-items: center;
+        gap: 24px;
+        font-size: 14px;
+        color: var(--color-slate-muted);
+      }
+
+      .landing-actions {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        flex-shrink: 0;
+      }
+
+      .landing-section {
+        padding: 64px 24px;
+      }
+
+      .landing-hero {
+        padding: 64px 24px 72px;
+      }
+
+      .chat-shell {
+        position: relative;
+        display: flex;
+        height: calc(100vh - 255px);
+        min-height: 540px;
+        background: var(--c-surface);
+        border: 1px solid var(--c-border);
+        border-radius: var(--r-xl);
+        overflow: hidden;
+      }
+
+      .chat-sidebar {
+        width: 260px;
+        flex-shrink: 0;
+        background: var(--c-neutral);
+        border-right: 1px solid var(--c-border);
+        display: flex;
+        flex-direction: column;
+      }
+
+      .chat-backdrop {
+        display: none;
+      }
+
+      .chat-messages {
+        flex: 1;
+        overflow-y: auto;
+        padding: 24px 20px 16px;
+      }
+
+      .chat-composer-wrap {
+        padding: 12px 20px 14px;
+        border-top: 1px solid var(--color-drafting-line);
+        background: var(--c-surface);
+      }
+
       @media (max-width: 900px) {
+        .app-header-inner {
+          flex-wrap: wrap;
+          padding: 10px 16px;
+          gap: 10px;
+        }
+        .app-brand-nav {
+          display: contents;
+        }
+        .app-nav {
+          order: 3;
+          width: 100%;
+          overflow-x: auto;
+          -webkit-overflow-scrolling: touch;
+          padding-bottom: 2px;
+          scrollbar-width: none;
+        }
+        .app-nav::-webkit-scrollbar {
+          display: none;
+        }
         .dbn-footer-upper {
           padding: 64px 32px 20px;
           grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -331,7 +467,61 @@
         }
       }
 
+      @media (max-width: 768px) {
+        .landing-header-inner {
+          flex-wrap: wrap;
+          padding: 10px 16px;
+          gap: 10px;
+        }
+        .landing-nav {
+          order: 3;
+          width: 100%;
+          justify-content: center;
+          gap: 18px;
+          padding-top: 8px;
+          border-top: 1px solid var(--color-drafting-line);
+          font-size: 13px;
+        }
+        .chat-shell {
+          height: calc(100dvh - 230px);
+          min-height: 460px;
+        }
+        .chat-sidebar {
+          position: absolute;
+          inset: 0 auto 0 0;
+          z-index: 20;
+          width: min(280px, 84%);
+          box-shadow: 8px 0 28px rgba(15, 15, 15, 0.16);
+        }
+        .chat-backdrop {
+          display: block;
+          position: absolute;
+          inset: 0;
+          z-index: 15;
+          background: rgba(15, 15, 15, 0.28);
+        }
+        .chat-messages {
+          padding: 16px 14px 12px;
+        }
+        .chat-composer-wrap {
+          padding: 10px 12px 12px;
+        }
+      }
+
       @media (max-width: 600px) {
+        .app-user-name,
+        .landing-user-name {
+          display: none;
+        }
+        .app-main {
+          padding: 20px 14px 36px;
+        }
+        .landing-section {
+          padding: 40px 16px;
+        }
+        .landing-hero {
+          padding: 36px 16px 48px;
+        }
         .dbn-footer-upper {
           padding: 52px 24px 16px;
           grid-template-columns: repeat(2, minmax(0, 1fr));

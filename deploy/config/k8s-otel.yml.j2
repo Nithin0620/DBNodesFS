@@ -1,0 +1,199 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: otel-gateway-config
+  namespace: monitoring
+data:
+  config.yaml: |
+    receivers:
+      otlp:
+        protocols:
+          grpc:
+            endpoint: 0.0.0.0:4317
+          http:
+            endpoint: 0.0.0.0:4318
+      prometheus:
+        config:
+          scrape_configs:
+            - job_name: kube-state-metrics
+              scrape_interval: 30s
+              static_configs:
+                - targets: ["kube-state-metrics.monitoring.svc.cluster.local:8080"]
+    processors:
+      batch: {}
+    exporters:
+      otlphttp/tempo:
+        endpoint: http://{{ ops_private_ip }}:4318
+      prometheusremotewrite:
+        endpoint: http://{{ ops_private_ip }}:9090/api/v1/write
+    service:
+      pipelines:
+        traces:
+          receivers: [otlp]
+          processors: [batch]
+          exporters: [otlphttp/tempo]
+        metrics:
+          receivers: [prometheus]
+          processors: [batch]
+          exporters: [prometheusremotewrite]
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: otel-agent-config
+  namespace: monitoring
+data:
+  config.yaml: |
+    receivers:
+      prometheus:
+        config:
+          scrape_configs:
+            - job_name: k8s-node-exporter
+              scrape_interval: 30s
+              static_configs:
+                - targets: ["${env:HOST_IP}:9100"]
+                  labels:
+                    node: "${env:NODE_NAME}"
+      filelog:
+        include:
+          - /var/log/pods/dbnodesfs_*/*/*.log
+        include_file_path: true
+        operators:
+          - type: container
+            id: container-parser
+          - type: regex_parser
+            regex: '^/var/log/pods/(?P<namespace>[^_]+)_(?P<pod>[^_]+)_[^/]+/(?P<container>[^/]+)/.*$'
+            parse_from: attributes["log.file.path"]
+          - type: move
+            from: attributes.namespace
+            to: resource["service.namespace"]
+          - type: move
+            from: attributes.container
+            to: resource["service.name"]
+          - type: move
+            from: attributes.pod
+            to: resource["k8s.pod.name"]
+    processors:
+      batch: {}
+    exporters:
+      prometheusremotewrite:
+        endpoint: http://{{ ops_private_ip }}:9090/api/v1/write
+      otlphttp/loki:
+        endpoint: http://{{ ops_private_ip }}:3100/otlp
+    service:
+      pipelines:
+        metrics:
+          receivers: [prometheus]
+          processors: [batch]
+          exporters: [prometheusremotewrite]
+        logs:
+          receivers: [filelog]
+          processors: [batch]
+          exporters: [otlphttp/loki]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: otel-collector
+  namespace: monitoring
+spec:
+  selector:
+    app: otel-gateway
+  ports:
+    - name: otlp-grpc
+      port: 4317
+      targetPort: 4317
+    - name: otlp-http
+      port: 4318
+      targetPort: 4318
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: otel-gateway
+  namespace: monitoring
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: otel-gateway
+  template:
+    metadata:
+      labels:
+        app: otel-gateway
+    spec:
+      nodeSelector:
+        role: app
+      containers:
+        - name: otel
+          image: otel/opentelemetry-collector-contrib:0.115.1
+          args: ["--config=/etc/otel/config.yaml"]
+          securityContext:
+            runAsUser: 0
+          ports:
+            - containerPort: 4317
+            - containerPort: 4318
+          volumeMounts:
+            - name: cfg
+              mountPath: /etc/otel
+          resources:
+            requests:
+              cpu: 25m
+              memory: 96Mi
+            limits:
+              cpu: 250m
+              memory: 256Mi
+      volumes:
+        - name: cfg
+          configMap:
+            name: otel-gateway-config
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: otel-agent
+  namespace: monitoring
+spec:
+  selector:
+    matchLabels:
+      app: otel-agent
+  template:
+    metadata:
+      labels:
+        app: otel-agent
+    spec:
+      containers:
+        - name: otel
+          image: otel/opentelemetry-collector-contrib:0.115.1
+          args: ["--config=/etc/otel/config.yaml"]
+          securityContext:
+            runAsUser: 0
+          env:
+            - name: HOST_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIP
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+          volumeMounts:
+            - name: cfg
+              mountPath: /etc/otel
+            - name: varlogpods
+              mountPath: /var/log/pods
+              readOnly: true
+          resources:
+            requests:
+              cpu: 20m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 192Mi
+      volumes:
+        - name: cfg
+          configMap:
+            name: otel-agent-config
+        - name: varlogpods
+          hostPath:
+            path: /var/log/pods

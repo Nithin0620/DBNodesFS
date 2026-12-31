@@ -82,13 +82,14 @@ export default function Search({ user }: { user: AuthUser }) {
         <Chat files={files} />
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-          <form onSubmit={submit} style={{ display: "flex", gap: 10 }}>
+          <form onSubmit={submit} style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search your documents..."
               style={{
-                flex: 1,
+                flex: "1 1 200px",
+                minWidth: 0,
                 height: 42,
                 padding: "0 16px",
                 borderRadius: "var(--r-full)",
@@ -168,13 +169,13 @@ export default function Search({ user }: { user: AuthUser }) {
                     padding: 18,
                   }}
                 >
-                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, color: "var(--c-secondary)", marginBottom: 8 }}>
-                    <span>
+                  <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 6, fontSize: 12, color: "var(--c-secondary)", marginBottom: 8 }}>
+                    <span style={{ overflowWrap: "anywhere" }}>
                       <strong>{h.filename}</strong> · chunk #{h.chunkIndex}
                     </span>
-                    <span style={{ fontFamily: "var(--f-mono)" }}>score {h.score.toFixed(4)}</span>
+                    <span style={{ fontFamily: "var(--f-mono)", flexShrink: 0 }}>score {h.score.toFixed(4)}</span>
                   </div>
-                  <p style={{ fontSize: 14, lineHeight: "21px", whiteSpace: "pre-wrap" }}>{h.text}</p>
+                  <p style={{ fontSize: 14, lineHeight: "21px", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{h.text}</p>
                 </div>
               ))}
             </div>

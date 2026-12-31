@@ -130,26 +130,17 @@ export default function App() {
         background: "var(--color-paper-white)",
         borderBottom: "1px solid var(--color-steel-border)",
       }}>
-        <div style={{
-          maxWidth: 1080,
-          margin: "0 auto",
-          padding: "0 24px",
-          height: 64,
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 16,
-        }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 24 }}>
+        <div className="app-header-inner">
+          <div className="app-brand-nav">
             <button
               onClick={() => navigate("/")}
-              style={{ background: "transparent", border: "none", cursor: "pointer", padding: 0 }}
+              style={{ background: "transparent", border: "none", cursor: "pointer", padding: 0, flexShrink: 0 }}
               title="Back to landing page"
             >
               <BrandLogo />
             </button>
 
-            <nav style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            <nav className="app-nav">
               {tabs.map((tab) => {
                 const active = nav === tab.id;
                 return (
@@ -175,6 +166,8 @@ export default function App() {
                       fontSize: 13,
                       fontWeight: 500,
                       cursor: "pointer",
+                      whiteSpace: "nowrap",
+                      flexShrink: 0,
                     }}
                   >
                     {tab.label}
@@ -184,14 +177,14 @@ export default function App() {
             </nav>
           </div>
 
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          <div className="app-user-bar">
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
               {user.picture ? (
                 <img
                   src={user.picture}
                   alt={user.name}
                   referrerPolicy="no-referrer"
-                  style={{ width: 28, height: 28, borderRadius: "var(--r-full)", objectFit: "cover" }}
+                  style={{ width: 28, height: 28, borderRadius: "var(--r-full)", objectFit: "cover", flexShrink: 0 }}
                 />
               ) : (
                 <span style={{
@@ -205,11 +198,12 @@ export default function App() {
                   justifyContent: "center",
                   fontSize: 12,
                   fontWeight: 600,
+                  flexShrink: 0,
                 }}>
                   {user.name.slice(0, 1).toUpperCase()}
                 </span>
               )}
-              <span style={{ fontSize: 13, fontWeight: 500 }}>{user.name}</span>
+              <span className="app-user-name" style={{ fontSize: 13, fontWeight: 500 }}>{user.name}</span>
               <span style={{
                 fontSize: 11,
                 fontFamily: "var(--f-mono)",
@@ -218,6 +212,7 @@ export default function App() {
                 background: isAdmin ? "var(--color-hiring-lime)" : "var(--color-mist-blue)",
                 border: "1px solid var(--color-steel-border)",
                 color: "var(--color-ux-black)",
+                whiteSpace: "nowrap",
               }}>
                 {user.role}
               </span>
@@ -226,14 +221,14 @@ export default function App() {
             <button
               onClick={() => navigate("/")}
               className="ux-btn-secondary"
-              style={{ height: 32, padding: "0 10px", fontSize: 12 }}
+              style={{ height: 32, padding: "0 10px", fontSize: 12, whiteSpace: "nowrap" }}
             >
               Home
             </button>
             <button
               onClick={signOut}
               className="ux-btn-secondary"
-              style={{ height: 32, padding: "0 10px", fontSize: 12 }}
+              style={{ height: 32, padding: "0 10px", fontSize: 12, whiteSpace: "nowrap" }}
             >
               Sign out
             </button>
@@ -241,13 +236,7 @@ export default function App() {
         </div>
       </header>
 
-      <main style={{
-        flex: 1,
-        width: "100%",
-        maxWidth: 1080,
-        margin: "0 auto",
-        padding: "32px 24px 48px",
-      }}>
+      <main className="app-main">
         {nav === "overview" && (
           <Overview user={user} health={health} onOpenFiles={() => setNav("files")} />
         )}
@@ -260,7 +249,7 @@ export default function App() {
       <footer style={{
         borderTop: "1px solid var(--color-drafting-line)",
         background: "var(--color-paper-white)",
-        padding: "16px 24px",
+        padding: "16px",
       }}>
         <div style={{
           maxWidth: 1080,
@@ -268,10 +257,12 @@ export default function App() {
           display: "flex",
           justifyContent: "space-between",
           alignItems: "center",
+          flexWrap: "wrap",
+          gap: 8,
           fontSize: 12,
           color: "var(--color-cool-grey)",
         }}>
-          <span>DBNodesFS · Workspace <code style={{ fontFamily: "var(--f-mono)" }}>{user.workspaceId}</code></span>
+          <span style={{ wordBreak: "break-word" }}>DBNodesFS · Workspace <code style={{ fontFamily: "var(--f-mono)" }}>{user.workspaceId}</code></span>
           <span>Coordinator {health?.status === "ok" ? "online" : "offline"}</span>
         </div>
       </footer>
