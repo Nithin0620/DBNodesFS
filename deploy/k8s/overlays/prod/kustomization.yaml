@@ -5,16 +5,16 @@ resources:
 images:
   - name: dbnodesfs/coordinator
     newName: 830214927666.dkr.ecr.ap-southeast-2.amazonaws.com/dbnodesfs/coordinator
-    newTag: sha-391bce8
+    newTag: sha-efde2c8
   - name: dbnodesfs/worker
     newName: 830214927666.dkr.ecr.ap-southeast-2.amazonaws.com/dbnodesfs/worker
-    newTag: sha-391bce8
+    newTag: sha-efde2c8
   - name: dbnodesfs/storage-node
     newName: 830214927666.dkr.ecr.ap-southeast-2.amazonaws.com/dbnodesfs/storage-node
-    newTag: sha-391bce8
+    newTag: sha-efde2c8
   - name: dbnodesfs/embedder
     newName: 830214927666.dkr.ecr.ap-southeast-2.amazonaws.com/dbnodesfs/embedder
-    newTag: sha-391bce8
+    newTag: sha-efde2c8
   - name: dbnodesfs/web
     newName: 830214927666.dkr.ecr.ap-southeast-2.amazonaws.com/dbnodesfs/web
-    newTag: sha-391bce8
+    newTag: sha-efde2c8
