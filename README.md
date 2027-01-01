@@ -111,6 +111,20 @@ flowchart TB
     OTelGW & S1 & S2 -.->|OTel Metrics/Logs/Traces| LGTM
 ```
 
+### Services Overview (5 Independent Apps)
+
+DBNodesFS uses a **polyglot microservices architecture** — five independently built, containerized, and scaled services communicating over HTTP and async Redis/BullMQ queues:
+
+| Service | Stack | Role |
+| :--- | :--- | :--- |
+| **`web`** | React 18 + Vite + Nginx | User & Admin dashboard UI (Google Sign-In, chunked uploads, replica viewer, hybrid search & streaming RAG chat, billing, live cluster scaling). In production, Nginx also proxies `/api/*` to `coordinator:4000`. |
+| **`coordinator`** | Node.js 22 + Express + TS | Control-plane API (`:4000`). Handles auth/ACLs, billing, chunk splitting & round-robin placement, replica orchestration, hash-verified downloads, heartbeat monitoring, hybrid search + streaming LLM chat, and live K8s StatefulSet scaling. |
+| **`storage-node`** | Node.js 22 + Express + TS | Stateful data-plane chunk store (`:5001`). Stores raw file chunks on disk content-addressed by SHA-256 with atomic writes (`.tmp` -> `rename`), read/write hash verification, and 5s disk/health heartbeats to `coordinator`. |
+| **`worker`** | Node.js 22 + BullMQ + TS | Async background processor consuming 3 Redis queues: **Index** (extracts text from PDF/DOCX/TXT/MD/JSON, embeds via `embedder`, upserts vectors to Qdrant), **GC** (cleans deleted vectors & unreferenced chunks), and **Repair** (re-replicates under-replicated chunks when a node drains or dies). |
+| **`embedder`** | Python 3.12 + FastAPI | ML embedding sidecar (`:8000`) running `fastembed` to compute dense semantic (`BAAI/bge-small-en-v1.5`) and sparse keyword (`Qdrant/bm25`) vectors for both `worker` (indexing) and `coordinator` (search/chat queries). |
+
+> **Pragmatic Microservices Tradeoff:** Unlike strict textbook microservices, `coordinator` intentionally keeps control-plane routes (auth, billing, metadata, search/chat, admin) in one coarse-grained service and shares MongoDB collections (`files`, `storagenodes`, `textchunks`) with `worker`. Meanwhile, the workloads with distinct scaling and failure profiles — stateful disk storage (`storage-node`), async batch processing (`worker`), Python ML inference (`embedder`), and the frontend (`web`) — are isolated into independent services.
+
 ---
 
 ## Application Showcase (User & Admin UI)

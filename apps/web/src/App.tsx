@@ -7,7 +7,7 @@ import Landing from "./Landing";
 import Overview from "./Overview";
 import Search from "./Search";
 import {
-  api,
+  checkHealth,
   clearStoredAuth,
   getMe,
   getStoredToken,
@@ -29,6 +29,16 @@ export default function App() {
   const [checkingAuth, setCheckingAuth] = useState(() => Boolean(getStoredToken()));
   const [nav, setNav] = useState<NavItem>("overview");
   const [health, setHealth] = useState<Health | null>(null);
+  const [serverDown, setServerDown] = useState(false);
+  const [checkingHealth, setCheckingHealth] = useState(false);
+
+  async function refreshHealth() {
+    setCheckingHealth(true);
+    const result = await checkHealth();
+    setHealth(result);
+    setServerDown(result === null);
+    setCheckingHealth(false);
+  }
 
   function navigate(to: string) {
     if (window.location.pathname === to) return;
@@ -63,9 +73,20 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!user) return;
-    api<Health>("/health").then(setHealth).catch(() => setHealth(null));
-  }, [user]);
+    let active = true;
+    const run = async () => {
+      const result = await checkHealth();
+      if (!active) return;
+      setHealth(result);
+      setServerDown(result === null);
+    };
+    void run();
+    const timer = window.setInterval(() => void run(), 30_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, []);
 
   function handleLogin(loggedIn: AuthUser) {
     setUser(loggedIn);
@@ -79,30 +100,82 @@ export default function App() {
     navigate("/");
   }
 
-  if (checkingAuth) {
-    return (
-      <div style={{
-        minHeight: "100vh",
+  const serverBanner = serverDown ? (
+    <div
+      role="alert"
+      style={{
+        background: "var(--color-signal-magenta)",
+        color: "var(--color-paper-white)",
+        padding: "10px 16px",
+        fontSize: 13,
+        fontWeight: 500,
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
-        background: "var(--color-paper-white)",
-        color: "var(--color-slate-muted)",
-        fontSize: 14,
-      }}>
-        Loading session...
-      </div>
+        flexWrap: "wrap",
+        gap: 12,
+        textAlign: "center",
+      }}
+    >
+      <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+        <span
+          className="anim-pulse-dot"
+          style={{ width: 8, height: 8, borderRadius: "999px", background: "var(--color-paper-white)", flexShrink: 0 }}
+        />
+        <span>Our servers are down currently. Please try again later.</span>
+      </span>
+      <button
+        onClick={() => void refreshHealth()}
+        disabled={checkingHealth}
+        style={{
+          height: 26,
+          padding: "0 10px",
+          borderRadius: "var(--r-sm)",
+          border: "1px solid rgba(255,255,255,0.65)",
+          background: "transparent",
+          color: "var(--color-paper-white)",
+          fontFamily: "var(--f-sans)",
+          fontSize: 12,
+          fontWeight: 500,
+          cursor: checkingHealth ? "default" : "pointer",
+          opacity: checkingHealth ? 0.7 : 1,
+        }}
+      >
+        {checkingHealth ? "Checking..." : "Retry"}
+      </button>
+    </div>
+  ) : null;
+
+  if (checkingAuth) {
+    return (
+      <>
+        {serverBanner}
+        <div style={{
+          minHeight: "100vh",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          background: "var(--color-paper-white)",
+          color: "var(--color-slate-muted)",
+          fontSize: 14,
+        }}>
+          Loading session...
+        </div>
+      </>
     );
   }
 
   if (!isDashboardPath(path) || !user) {
     return (
-      <Landing
-        user={user}
-        onLogin={handleLogin}
-        onOpenDashboard={() => navigate("/dashboard")}
-        onSignOut={signOut}
-      />
+      <>
+        {serverBanner}
+        <Landing
+          user={user}
+          onLogin={handleLogin}
+          onOpenDashboard={() => navigate("/dashboard")}
+          onSignOut={signOut}
+        />
+      </>
     );
   }
 
@@ -123,6 +196,7 @@ export default function App() {
       background: "var(--color-soft-canvas)",
       color: "var(--color-ux-black)",
     }}>
+      {serverBanner}
       <header style={{
         position: "sticky",
         top: 0,

@@ -211,6 +211,24 @@ export async function api<T>(path: string, method = "GET", body?: unknown): Prom
   return payload as T;
 }
 
+export async function checkHealth(timeoutMs = 5000): Promise<Health | null> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${API_BASE}/health`, {
+      cache: "no-store",
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const data = (await res.json().catch(() => null)) as Health | null;
+    return data?.status === "ok" ? data : null;
+  } catch {
+    return null;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 export async function loginWithGoogle(credential: string): Promise<{ token: string; user: AuthUser }> {
   return api<{ token: string; user: AuthUser }>("/auth/google", "POST", { credential });
 }

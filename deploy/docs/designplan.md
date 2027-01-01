@@ -4,6 +4,8 @@ This document explains **how the whole system is designed**, **why every server 
 
 ---
 
+<!-- agy --conversation=91457a2c-7d86-476f-af25-af7bdea6055d -->
+
 ## 1. The Big Picture
 
 DBNodesFS has **3 tiers**:
