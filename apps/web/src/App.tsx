@@ -122,7 +122,7 @@ export default function App() {
           className="anim-pulse-dot"
           style={{ width: 8, height: 8, borderRadius: "999px", background: "var(--color-paper-white)", flexShrink: 0 }}
         />
-        <span>Our servers are down currently. Please try again later.</span>
+        <span>Our servers are down currently — sign-in and live workspace features are unavailable. Please try again later.</span>
       </span>
       <button
         onClick={() => void refreshHealth()}
@@ -171,6 +171,7 @@ export default function App() {
         {serverBanner}
         <Landing
           user={user}
+          serverDown={serverDown}
           onLogin={handleLogin}
           onOpenDashboard={() => navigate("/dashboard")}
           onSignOut={signOut}

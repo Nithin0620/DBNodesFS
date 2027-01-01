@@ -49,17 +49,21 @@ const ALL_NODES = ["node-1", "node-2", "node-3", "node-4"];
 
 export default function Landing({
   user,
+  serverDown = false,
   onLogin,
   onOpenDashboard,
   onSignOut,
 }: {
   user: AuthUser | null;
+  serverDown?: boolean;
   onLogin: (user: AuthUser) => void;
   onOpenDashboard: () => void;
   onSignOut: () => void;
 }) {
   const btnRef = useRef<HTMLDivElement>(null);
   const navBtnRef = useRef<HTMLDivElement>(null);
+  const serverDownRef = useRef(serverDown);
+  serverDownRef.current = serverDown;
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
 
@@ -95,7 +99,13 @@ export default function Landing({
             setStoredAuth(token, loggedIn);
             onLogin(loggedIn);
           } catch (err) {
-            setError(err instanceof Error ? err.message : "Sign in failed");
+            setError(
+              serverDownRef.current || err instanceof TypeError
+                ? "Servers are currently down — sign-in is unavailable."
+                : err instanceof Error
+                  ? err.message
+                  : "Sign in failed",
+            );
           } finally {
             setLoading(false);
           }
